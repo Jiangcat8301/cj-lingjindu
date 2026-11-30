@@ -1,5 +1,5 @@
 // Connection settings live on the glasses (localStorage), set by scanning the
-// QR code from rokid-utils/hermes-bot-qr, so no key is packed in the .aix.
+// QR code from the rokid-glasses-pair Hermes skill, so no key is packed in the .aix.
 
 const STORAGE_KEY = 'hermes.settings';
 

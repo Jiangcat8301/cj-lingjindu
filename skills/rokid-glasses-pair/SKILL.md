@@ -12,7 +12,7 @@ metadata:
 
 # Rokid Glasses 配对（setup QR）
 
-> 给 Rokid Glasses 的 AIUI app（如本仓库的 Hermes Bot）生成配对二维码。
+> 给 Rokid Glasses 的 AIUI app（如本仓库的 灵津渡 (LINGJINDU)）生成配对二维码。
 > 配套：`rokid-glasses-baremetal`（裸机 APK）·`aiui-dev`（AIUI agent 开发）·`frp-connection`（打洞）。
 
 ## When to Use
@@ -86,5 +86,5 @@ curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer <key>" http:/
 
 ## 关联
 
-- 眼镜端 app：本仓库 `hermes-bot/`
+- 眼镜端 app：本仓库 `lingjindu/`
 - 打包：AIUI Studio Global → Import from local folder → AIX Packaging → Package AIX → 眼镜「Glasses Settings → Developer → AIUI → Update glasses resources」

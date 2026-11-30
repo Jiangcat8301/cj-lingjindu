@@ -1,8 +1,10 @@
-# Hermes Bot
+# 灵津渡 (LINGJINDU) · 眼镜端
 
 Talk to your own [Hermes Agent](https://hermes-agent.nousresearch.com/)
 from Rokid Glasses. Ask by voice; the reply streams onto the display and is
 read aloud, then it listens again so you can keep the conversation going.
+
+应用名 **灵津渡**（英文 `LINGJINDU`），AIUI 应用清单在 `app.json`。
 
 See the [main README](../README.md) for requirements, installing on the
 glasses, the key and the tunnel.
@@ -11,7 +13,7 @@ glasses, the key and the tunnel.
 
 | You do | It does |
 |---|---|
-| "Hi Rokid, open Hermes Bot" | Opens on your last exchange and starts listening. |
+| "Hi Rokid, open 灵津渡" | Opens on your last exchange and starts listening. |
 | Speak | Sends it once you've been quiet for about 3 seconds (short pauses are fine). |
 | Tap the temple | Talk now · send now (while listening) · cancel (while thinking) · interrupt a spoken reply and talk. |
 | Swipe | Next / previous page of a long reply; before page 1, earlier exchanges. While it's listening, a swipe stops listening (nothing is sent) so you can read. |
@@ -63,7 +65,7 @@ server, so resuming a past conversation continues it with its context.
 
    ```toml
    [[proxies]]
-   name = "hermes-glasses"
+   name = "lingjindu"
    type = "tcp"            # plain TCP forward: the glasses send plain HTTP
    localIP = "127.0.0.1"
    localPort = 8642
@@ -129,7 +131,7 @@ smart, slow one.
 ## Developing
 
 - `npx @yodaos-pkg/aix-cli show .` checks the app definition;
-  `npx @yodaos-pkg/aix-cli pack . -o hermes-bot.aix` builds a package.
+  `npx @yodaos-pkg/aix-cli pack . -o lingjindu.aix` builds a package.
 - `npx @yodaos-pkg/aix-cli preview --dev .` runs Rokid's web simulator (no
   microphone or camera, and it can't reach your server, so it's for layout
   and keys only).
@@ -142,5 +144,5 @@ smart, slow one.
   `lib/speak.js` watches the audio player with a backup timer.
 - Restarting recognition right after a pause (`lib/listen.js`): if the
   glasses refuse, it sends what it heard so far.
-- Requests passed in by Rokid's assistant ("Hi Rokid, ask Hermes Bot …") or
+- Requests passed in by Rokid's assistant ("Hi Rokid, ask 灵津渡 …") or
   an AI Shortcut, via the page's `prompt` input.

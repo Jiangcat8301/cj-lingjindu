@@ -1,14 +1,14 @@
 <script def>
 {
-  "navigationBarTitleText": "Hermes Bot",
-  "description": "Talk to the user's own Hermes agent. Use for anything the user asks Hermes or Hermes Bot to do or answer.",
+  "navigationBarTitleText": "灵津渡",
+  "description": "Talk to the user's own Hermes agent. Use for anything the user asks Hermes or 灵津渡 to do or answer.",
   "schema": {
     "data": {
       "type": "object",
       "properties": {
         "prompt": {
           "type": "string",
-          "description": "The user's request for Hermes, copied word for word. Leave empty if the user only asked to open Hermes Bot."
+          "description": "The user's request for Hermes, copied word for word. Leave empty if the user only asked to open 灵津渡."
         }
       }
     }
@@ -395,7 +395,7 @@ export default {
       if (this.lastQuestion) items.push({ title: '↻ Ask again', sub: this.lastQuestion, act: 'retry' });
       items.push({ title: s.SMART ? 'Mode: Smart → switch to Fast' : 'Mode: Fast → switch to Smart', sub: s.SMART ? 'Fast: quickest replies' : 'Smart: slower, more careful', act: 'mode' });
       items.push({ title: '○ Settings ›', sub: 'Voice, listening, setup QR', act: 'settings' });
-      items.push({ title: '✕ Close Hermes Bot', act: 'close' });
+      items.push({ title: '✕ Close 灵津渡', act: 'close' });
     } else if (name === 'earlier') {
       // Newest first; picking one shows it, and swipes step from there.
       const turns = this.turns || [];

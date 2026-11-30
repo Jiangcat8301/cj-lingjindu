@@ -1,4 +1,4 @@
-// Recent exchanges, kept on the glasses (localStorage) so Hermes Bot opens on
+// Recent exchanges, kept on the glasses (localStorage) so 灵津渡 opens on
 // the last one and can browse and resume past conversations without a
 // network call. Hermes keeps the full history server-side per conversation
 // name; this is only what the glasses show.
