@@ -1,6 +1,6 @@
 # Agent: 灵津渡 (LINGJINDU)
 
-- **Version**: 0.9.2
+- **Version**: 0.1.0
 - **Description**: Talk to your own Hermes agent from Rokid Glasses. Speech goes to the Hermes API server over the network; the streamed reply is shown on the display and read aloud.
 - **Author**: Rokid Glasses bots contributors
 

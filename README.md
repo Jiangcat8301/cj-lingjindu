@@ -4,7 +4,7 @@
 >
 > *A Word Crosses the Ford, Ten Thousand Li to Ask Your Own Agent*
 
-[![Status](https://img.shields.io/badge/status-v0.9.2--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.1.0--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Rokid%20Glasses%20%28RV101%29-00ADD8)]()
 [![Runtime](https://img.shields.io/badge/runtime-YodaOS--Sprite%20%2F%20AIUI-47848F)]()
