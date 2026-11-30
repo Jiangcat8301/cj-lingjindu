@@ -2,9 +2,6 @@
 // first pause, which cuts people off mid-thought. Here a segment that
 // ends is followed by a new one, and the text is joined; listening finishes
 // only after PAUSE_MS without new words, on stop(), or after MAX_MS.
-//
-// Shared by Hermes Bot, Claude Bot and WhatsApp Bot (same file in each lib/;
-// keep in sync).
 // If the host refuses a restart, whatever was heard is used.
 
 export const PAUSE_MS = 3000;

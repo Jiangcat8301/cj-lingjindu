@@ -5,7 +5,7 @@ from Rokid Glasses. Ask by voice; the reply streams onto the display and is
 read aloud, then it listens again so you can keep the conversation going.
 
 See the [main README](../README.md) for requirements, installing on the
-glasses, the key and Tailscale.
+glasses, the key and the tunnel.
 
 ## Using it
 
@@ -40,12 +40,12 @@ don't change.
 
 **History:** the glasses keep your last 10 conversations (30 exchanges each)
 so the app opens where you left off. Hermes keeps the full history on your
-Mac, so resuming a past conversation continues it with its context.
+server, so resuming a past conversation continues it with its context.
 
-## Set up your Mac
+## Set up your server
 
-1. **Turn on Hermes' API server**, bound to this Mac only. In
-   `~/.hermes/.env`:
+1. **Turn on Hermes' API server**, bound to localhost only. In the profile's
+   `.env` (Windows: `%LOCALAPPDATA%\hermes\profiles\<profile>\.env`):
 
    ```bash
    API_SERVER_ENABLED=true
@@ -54,30 +54,47 @@ Mac, so resuming a past conversation continues it with its context.
    API_SERVER_KEY=<a long random value: openssl rand -hex 32>
    ```
 
-   Restart Hermes' gateway so it picks this up (however you run it, for
-   example stop and start `hermes gateway`).
+   Restart that profile's gateway so it picks this up (however you run it, for
+   example `hermes -p <profile> gateway restart`).
 
-2. **Make it reachable on your tailnet** (tailnet devices only, no internet):
+2. **Publish it with frp.** The server's `frpc` forwards a public port to the
+   local API server; the glasses then talk to `http://<your-domain>:<port>`.
+   One proxy in `frpc.toml`:
 
-   ```bash
-   tailscale serve --bg --http=8461 http://127.0.0.1:8642
+   ```toml
+   [[proxies]]
+   name = "hermes-glasses"
+   type = "tcp"            # plain TCP forward: the glasses send plain HTTP
+   localIP = "127.0.0.1"
+   localPort = 8642
+   remotePort = 19000      # the public port on the frps server
    ```
 
-   Plain `http` is deliberate: the Hi Rokid app sends requests as plain
-   HTTP, and the tailnet already encrypts the connection.
+   `type = "tcp"` forwards the byte stream untouched, which is what plain
+   HTTP needs. (`type = "http"` is frp's vhost reverse proxy — it routes by
+   Host header and needs a domain with a matching vhost entry, not a bare
+   port.) Reload without dropping the other tunnels:
+
+   ```bash
+   frpc verify -c frpc.toml && frpc reload -c frpc.toml
+   ```
 
 3. **Show the setup QR code** when the app asks for it:
 
-   ```bash
-   rokid-utils/hermes-bot-qr
+   ```powershell
+   $env:HERMES_BOT_URL = "http://<your-domain>:19000"
+   python rokid-utils/hermes-bot-qr.py
    ```
+
+   The QR holds the URL and the API key; the glasses keep them in local
+   storage, so nothing secret is baked into the app package.
 
 ### Optional: fast and smart models
 
 The app asks for the model `glasses` (fast mode) or `glasses-smart` (smart
 mode). If your Hermes config has no routes with those names, both use your
-agent's normal model. To pick models for the glasses, add routes to
-`~/.hermes/config.yaml` and restart Hermes:
+agent's normal model. To pick models for the glasses, add routes to the
+profile's `config.yaml` and restart that profile's gateway:
 
 ```yaml
 platforms:
@@ -112,12 +129,12 @@ smart, slow one.
 ## Developing
 
 - `npx @yodaos-pkg/aix-cli show .` checks the app definition;
-  `npx @yodaos-pkg/aix-cli pack . -o /tmp/hermes-bot.aix` builds a package.
+  `npx @yodaos-pkg/aix-cli pack . -o hermes-bot.aix` builds a package.
 - `npx @yodaos-pkg/aix-cli preview --dev .` runs Rokid's web simulator (no
-  microphone or camera, and it can't reach your tailnet, so it's for layout
+  microphone or camera, and it can't reach your server, so it's for layout
   and keys only).
 - Bump `version` in `app.json`, `lib/version.js` and `AGENTS.md` together
-  (`rokid-utils/check-versions` checks they match).
+  (`python rokid-utils/check-versions.py` checks they match).
 
 ## Not yet verified on the glasses
 
