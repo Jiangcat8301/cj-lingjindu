@@ -81,10 +81,10 @@ server, so resuming a past conversation continues it with its context.
 
 3. **Show the setup QR code** when the app asks for it:
 
-   ```powershell
-   $env:HERMES_BOT_URL = "http://<your-domain>:19000"
-   python rokid-utils/hermes-bot-qr.py
-   ```
+   Ask your Hermes agent for a pairing code — it runs the
+   [`rokid-glasses-pair` skill](../skills/rokid-glasses-pair/SKILL.md), reads
+   `API_SERVER_KEY` from its own profile's `.env`, and hands you the code as
+   an image. Point the glasses at it and tap the temple.
 
    The QR holds the URL and the API key; the glasses keep them in local
    storage, so nothing secret is baked into the app package.
