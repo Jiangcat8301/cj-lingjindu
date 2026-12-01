@@ -10,6 +10,10 @@
 [![Runtime](https://img.shields.io/badge/runtime-YodaOS--Sprite%20%2F%20AIUI-47848F)]()
 [![Backend](https://img.shields.io/badge/backend-Hermes%20API%20server-003B57)]()
 [![Tunnel](https://img.shields.io/badge/tunnel-frp%20%28frps%20%E2%86%92%20frpc%29-lightgrey)]()
+[![Based on](https://img.shields.io/badge/based%20on-ShaBP%2Frokid--glasses--bots-47848F)](https://github.com/ShaBP/rokid-glasses-bots)
+
+> 本项目早期基于 [`ShaBP/rokid-glasses-bots`](https://github.com/ShaBP/rokid-glasses-bots)
+> 开发，**衷心感谢原作者及所有贡献者**。详见[致谢与授权](#致谢与授权)。
 
 Rokid Glasses 是一副有屏眼镜，但它自己不会思考——它只是把你说的话送到别处，
 再把答复显示在镜片上。中间这段路怎么走，决定了它是"一个会说话的遥控器"，
@@ -228,9 +232,22 @@ local files**，那会把 Studio 的旧副本盖回你的目录。
 
 ## 致谢与授权
 
-本项目是上游 [`ShaBP/rokid-glasses-bots`](https://github.com/ShaBP/rokid-glasses-bots)
-（MIT）的精简分支，只保留了 Hermes 一个应用，删掉了 Claude Bot 和 WhatsApp Bot
-及其桥接。WebP 解码来自 [WebPJS](https://github.com/chaspellen/webp.js)（MIT）。
+### 上游项目
+
+本项目**早期基于** [`ShaBP/rokid-glasses-bots`](https://github.com/ShaBP/rokid-glasses-bots)
+（MIT 许可）开发，并**衷心感谢原作者及所有贡献者**。
+
+- 上游项目：<https://github.com/ShaBP/rokid-glasses-bots>
+- 原仓库同时包含 Hermes Bot、Claude Bot、WhatsApp Bot 三套应用；本项目在其基础上
+  **只保留并深度改造了 Hermes 那一套**，删除了 Claude Bot、WhatsApp Bot 及其
+  桥接服务与配套脚本
+- 本项目新增/重写的内容包括：Windows 版工具链、frp 隧道方案、
+  `rokid-glasses-pair` 配对二维码 skill、以及「灵津渡」品牌化的应用与文档
+
+> 上游项目的著作权归原作者所有。本仓库保留上游的完整 git 历史
+> （`git log` 可追溯），MIT 许可协议一并沿用（见 [LICENSE](LICENSE)）。
+
+WebP 解码来自 [WebPJS](https://github.com/chaspellen/webp.js)（MIT）。
 
 > **非官方项目。** 与 Rokid、Nous Research 无关，其名称为各自商标，详见
 > [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。MIT 许可

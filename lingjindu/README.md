@@ -6,6 +6,9 @@ read aloud, then it listens again so you can keep the conversation going.
 
 应用名 **灵津渡**（英文 `LINGJINDU`），AIUI 应用清单在 `app.json`。
 
+本应用早期基于 [`ShaBP/rokid-glasses-bots`](https://github.com/ShaBP/rokid-glasses-bots)
+的 Hermes Bot 开发，**衷心感谢原作者及所有贡献者**。
+
 See the [main README](../README.md) for requirements, installing on the
 glasses, the key and the tunnel.
 
