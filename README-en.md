@@ -36,28 +36,30 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
 ## 📸 Screenshots
 
-### Glasses app (480×640 mono-green display)
+### Glasses app
 
 <div align="center">
+<img src="screenshots/glasses-app.png" width="240" alt="Glasses app in the real world">
 <img src="screenshots/glasses-home.png" width="240" alt="Glasses home page">
 <img src="screenshots/glasses-chat.png" width="240" alt="Glasses chat page">
 <img src="screenshots/glasses-settings.png" width="240" alt="Glasses settings page">
 </div>
 
-| home | chat | settings |
-|---|---|---|
-| Connection state, current agent, last exchange | What you said right-aligned, what the agent said left-aligned, swipe to page | Start new session / choose session / current agent / auto-stop / pairing |
+| app | home | chat | settings |
+|---|---|---|---|
+| The real view through the lenses | Connection state, current agent, last exchange | What you said right-aligned, what the agent said left-aligned, swipe to page | Start new session / choose session / current agent / auto-stop / pairing |
 
-### Phone app (chat / agents / settings)
+### Phone app
 
 <div align="center">
-<img src="screenshots/phone-chat.png" width="300" alt="Phone chat page">
-<img src="screenshots/phone-settings.png" width="300" alt="Phone settings page">
+<img src="screenshots/phone-agents.png" width="240" alt="Phone agents page">
+<img src="screenshots/phone-chat.png" width="240" alt="Phone chat page">
+<img src="screenshots/phone-settings.png" width="240" alt="Phone settings page">
 </div>
 
-| chat | settings |
-|---|---|
-| Hold the centre button to record and send, swipe up to confirm, swipe down to cancel | Display preferences, glasses device and pairing, recognition model download state, data cleanup |
+| agents | chat | settings |
+|---|---|---|
+| Bound agent, endpoint, API key | Hold the centre button to record and send, swipe up to confirm, swipe down to cancel | Display preferences, glasses device and pairing, recognition model download state, data cleanup |
 
 > Device addresses and the API key have been masked in the screenshots.
 

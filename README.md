@@ -35,28 +35,30 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 
 ## 📸 界面
 
-### 眼镜端（480×640 单绿屏）
+### 眼镜端
 
 <div align="center">
+<img src="screenshots/glasses-app.png" width="240" alt="眼镜端 App 实景">
 <img src="screenshots/glasses-home.png" width="240" alt="眼镜端 home 页">
 <img src="screenshots/glasses-chat.png" width="240" alt="眼镜端 chat 页">
 <img src="screenshots/glasses-settings.png" width="240" alt="眼镜端设置页">
 </div>
 
-| home | chat | settings |
-|---|---|---|
-| 连接状态、当前 agent、最后一段对话 | 我说的右对齐、agent 说的左对齐，可滑动翻页 | 开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 配对项 |
+| app | home | chat | settings |
+|---|---|---|---|
+| 眼镜里的真实画面 | 连接状态、当前 agent、最后一段对话 | 我说的右对齐、agent 说的左对齐，可滑动翻页 | 开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 配对项 |
 
-### 手机端（对话 / 智能体 / 设置）
+### 手机端
 
 <div align="center">
-<img src="screenshots/phone-chat.png" width="300" alt="手机端对话页">
-<img src="screenshots/phone-settings.png" width="300" alt="手机端设置页">
+<img src="screenshots/phone-agents.png" width="240" alt="手机端智能体页">
+<img src="screenshots/phone-chat.png" width="240" alt="手机端对话页">
+<img src="screenshots/phone-settings.png" width="240" alt="手机端设置页">
 </div>
 
-| 对话 | 设置 |
-|---|---|
-| 长按圆钮录音直发，上滑可待确认、下滑可取消 | 显示偏好、眼镜设备与配对、识别模型下载状态、数据清理 |
+| 智能体 | 对话 | 设置 |
+|---|---|---|
+| 绑定的 agent、连接地址、API Key | 长按圆钮录音直发，上滑可待确认、下滑可取消 | 显示偏好、眼镜设备与配对、识别模型下载状态、数据清理 |
 
 > 截图中设备地址与 API Key 已做脱敏处理。
 
