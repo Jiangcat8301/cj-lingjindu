@@ -22,6 +22,7 @@ android {
     buildFeatures { buildConfig = true }
 
     // 签名配置来自全局 ~/.gradle/gradle.properties（不入库）
+    // 属性缺失时保持未配置状态 —— unsigned 构建（CI 的 build job）不能因为缺 storeFile 失败
     signingConfigs {
         create("release") {
             val storePath = project.findProperty("LINGJINDU_STORE_FILE") as String?
@@ -37,7 +38,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            if (project.findProperty("LINGJINDU_STORE_FILE") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

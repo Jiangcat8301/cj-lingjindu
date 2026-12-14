@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  # 编译校验：push / PR 跑，确认两端都能编过
+  build:
+    name: build (unsigned)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - module: glasses
+            dir: glasses
+          - module: phone
+            dir: phone
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+
+      - name: 拉二进制依赖（sherpa-onnx AAR）
+        if: matrix.module == 'phone'
+        run: |
+          mkdir -p phone/app/libs
+          curl -fL --retry 3 -o phone/app/libs/sherpa-onnx-2.0.4.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+
+      - name: assembleDebug
+        working-directory: ${{ matrix.dir }}
+        run: ./gradlew :app:assembleDebug --console=plain
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.module }}-debug-apk
+          path: ${{ matrix.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  # 发版：打 tag 时跑，签名 APK 直接进 release
+  release:
+    name: release (signed)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - module: glasses
+            dir: glasses
+          - module: phone
+            dir: phone
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+
+      - name: 还原签名密钥
+        env:
+          KEYSTORE_B64: ${{ secrets.LINGJINDU_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.LINGJINDU_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.LINGJINDU_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.LINGJINDU_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > /tmp/lingjindu-release.jks
+          cat > ~/.gradle/gradle.properties <<EOF
+          LINGJINDU_STORE_FILE=/tmp/lingjindu-release.jks
+          LINGJINDU_STORE_PASSWORD=$STORE_PASSWORD
+          LINGJINDU_KEY_ALIAS=$KEY_ALIAS
+          LINGJINDU_KEY_PASSWORD=$KEY_PASSWORD
+          EOF
+
+      - name: 拉二进制依赖（sherpa-onnx AAR）
+        if: matrix.module == 'phone'
+        run: |
+          mkdir -p phone/app/libs
+          curl -fL --retry 3 -o phone/app/libs/sherpa-onnx-2.0.4.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+
+      - name: assembleRelease
+        working-directory: ${{ matrix.dir }}
+        run: ./gradlew :app:assembleRelease --console=plain
+
+      - name: 上传到 release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          MODULE: ${{ matrix.module }}
+        run: |
+          mkdir -p dist
+          cp ${{ matrix.dir }}/app/build/outputs/apk/release/app-release.apk \
+             dist/lingjindu-$MODULE-$TAG.apk
+          gh release upload "$TAG" dist/lingjindu-$MODULE-$TAG.apk --clobber
