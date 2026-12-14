@@ -106,6 +106,11 @@ jobs:
           KEY_ALIAS: ${{ secrets.LINGJINDU_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.LINGJINDU_KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning title=缺少签名密钥::仓库 Secret LINGJINDU_KEYSTORE_BASE64 未设置，本次跳过签名发版"
+            echo "SKIP_SIGNING=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
           echo "$KEYSTORE_B64" | base64 -d > /tmp/lingjindu-release.jks
           cat > ~/.gradle/gradle.properties <<EOF
           LINGJINDU_STORE_FILE=/tmp/lingjindu-release.jks
@@ -122,10 +127,12 @@ jobs:
             https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
 
       - name: assembleRelease
+        if: env.SKIP_SIGNING != '1'
         working-directory: ${{ matrix.dir }}
         run: ./gradlew :app:assembleRelease --console=plain
 
       - name: 上传到 release
+        if: env.SKIP_SIGNING != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
@@ -134,4 +141,8 @@ jobs:
           mkdir -p dist
           cp ${{ matrix.dir }}/app/build/outputs/apk/release/app-release.apk \
              dist/lingjindu-$MODULE-$TAG.apk
+          # release 不存在就建一个（tag 先推、release notes 后补的情况）
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --title "灵津渡 (LINGJINDU) $TAG" --generate-notes
+          fi
           gh release upload "$TAG" dist/lingjindu-$MODULE-$TAG.apk --clobber
