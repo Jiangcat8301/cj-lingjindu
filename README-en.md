@@ -341,6 +341,17 @@ voice input is disabled until it does.
 
 ---
 
+## Test environment
+
+Verified only on the real hardware below; no other devices have been tested:
+
+| Side | Device | OS |
+| --- | --- | --- |
+| Glasses | Rokid Glasses (1st gen, RV101) | Android 12 / API 31 |
+| Phone | Sony Xperia One m5 (XQ-DQ72) | Android 15 |
+
+---
+
 ## Known Limitations
 
 - **The glasses app has no network** — every outbound request goes through the phone; when the glasses lose the
