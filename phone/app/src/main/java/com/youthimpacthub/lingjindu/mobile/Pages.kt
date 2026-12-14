@@ -1,0 +1,978 @@
+package com.youthimpacthub.lingjindu.mobile
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
+import kotlinx.coroutines.CoroutineScope
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+internal fun fmtFull(ts: Long): String =
+    SimpleDateFormat("yyyy.MM.dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
+
+internal fun fmtMsg(ts: Long): String {
+    val a = Calendar.getInstance().apply { timeInMillis = ts }
+    val b = Calendar.getInstance()
+    val sameDay = a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+        a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+    return SimpleDateFormat(if (sameDay) "HH:mm:ss" else "yyyy.MM.dd HH:mm:ss", Locale.getDefault())
+        .format(Date(ts))
+}
+
+private const val BATCH_GAP_MS = 5 * 60 * 1000L
+private const val PAGE = 30        // 首屏 30 条，滚到顶再往前加 30
+
+/** 关于页的项目地址（右侧显示、点开走系统浏览器）。 */
+private const val PROJECT_URL = "https://github.com/Jiangcat8301/cj-lingjindu"
+private const val PROJECT_HOST = "github.com/Jiangcat8301/cj-lingjindu"
+
+/** 用系统浏览器打开链接；机器上没有浏览器就静默失败。 */
+private fun Context.openUrl(url: String) {
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: Throwable) {
+    }
+}
+
+private class Row(val msg: Msg, val key: Int, val showTime: Boolean)
+
+@Composable
+fun ChatPage(state: AppState, scope: CoroutineScope) {
+    val p = LocalPalette.current
+    val msgs = state.messages
+    // 只渲染最近 window 条；换会话时重置
+    var window by remember(state.sessionId) { mutableIntStateOf(PAGE) }
+    val listState = rememberLazyListState()
+
+    Box(Modifier.fillMaxSize()) {
+        // 模型下载进度（首次启动下载中；下完就消失）
+        if (!state.modelReady || state.modelDownloading) {
+            ModelProgressBar(
+                downloading = state.modelDownloading,
+                downloaded = state.modelDownloaded,
+                total = state.modelTotal,
+                error = state.modelError,
+                lang = state.lang,
+                onRetry = { state.ensureModel(scope) },
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.u()),
+            )
+        }
+        when {
+            state.active == null -> {
+                // 首用态：没有 agent，正中「添加智能体」
+                Box(
+                    Modifier.align(Alignment.Center).height(44.u())
+                        .clip(RoundedCornerShape(8.u())).background(p.accent)
+                        .clickable { state.scan = true }
+                        .padding(horizontal = 22.u()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(t("agent.add", state.lang), color = p.onAccent, fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium)
+                }
+            }
+
+            msgs.isEmpty() -> {
+                Text(
+                    t("chat.emptyHint", state.lang),
+                    color = p.muted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
+            else -> {
+                val start = (msgs.size - window).coerceAtLeast(0)
+                val rows = remember(msgs, start, state.timeMode) {
+                    (start until msgs.size).map { i ->
+                        val prev = if (i > 0) msgs[i - 1] else null
+                        val show = when (state.timeMode) {
+                            TimeMode.PerMsg -> true
+                            TimeMode.PerBatch -> prev == null || msgs[i].ts - prev.ts > BATCH_GAP_MS
+                        }
+                        Row(msgs[i], i, show)
+                    }
+                }
+                // reverseLayout：item 0 就是最新那条，往上滚（末尾）是更早的
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 30.u(), end = 30.u(),
+                        top = 20.u(), bottom = 140.u()),
+                ) {
+                    items(rows.asReversed(), key = { it.key }) { row ->
+                        Column {
+                            if (row.showTime) {
+                                TimeStamp(fmtMsg(row.msg.ts),
+                                    center = state.timeMode == TimeMode.PerBatch)
+                            }
+                            MessageBubble(row.msg)
+                        }
+                    }
+                }
+                // 快滚到顶（reverseLayout 的列表末尾）时补 30 条。
+                // key 用「绝对下标」：更早的消息追加在列表尾部，已有行的 key 与像素位置都不动 → 视口不抖。
+                LaunchedEffect(listState, rows.size, window, msgs.size) {
+                    snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                        .collect { last ->
+                            if (last >= rows.size - 3 && window < msgs.size) window += PAGE
+                        }
+                }
+                // 新消息到 → 回到底部
+                var shownCount by remember { mutableIntStateOf(msgs.size) }
+                LaunchedEffect(msgs.size) {
+                    if (msgs.size > shownCount) listState.animateScrollToItem(0)
+                    shownCount = msgs.size
+                }
+                // 右侧细滚动条（Compose 的 LazyColumn 默认没有滚动条）
+                ChatScrollBar(
+                    listState,
+                    Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                        .padding(top = 20.u(), bottom = 140.u())
+                        .width(6.u())
+                        .padding(end = 2.u()),
+                )
+            }
+        }
+        if (state.sending) {
+            Text(
+                t("chat.sending", state.lang),
+                color = p.muted,
+                fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 152.u()),
+            )
+        }
+    }
+}
+
+/**
+ * 模型下载进度条（home 页顶部）。
+ * 下载中显示百分比；失败显示错误 + "重新下载"；下完自动消失。
+ */
+@Composable
+private fun ModelProgressBar(
+    downloading: Boolean,
+    downloaded: Long,
+    total: Long,
+    error: String,
+    lang: Lang,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.u()))
+            .background(p.surface)
+            .padding(horizontal = 14.u(), vertical = 10.u()),
+    ) {
+        if (error.isNotBlank()) {
+            Text(t("model.failed", lang), color = p.accentText, fontSize = 12.sp)
+            Text(tf(error, lang), color = p.muted, fontSize = 11.sp, maxLines = 2)
+            Spacer(Modifier.height(6.u()))
+            Text(
+                t("model.retry", lang),
+                color = p.accent,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable { onRetry() }.padding(vertical = 4.u()),
+            )
+            return@Column
+        }
+        val pct = if (total > 0) (downloaded * 100 / total).toInt().coerceIn(0, 100) else 0
+        Text(
+            t("model.downloading", lang) + (if (total > 0) "  $pct%" else ""),
+            color = p.text,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(6.u()))
+        // 进度条：与 settings 页共用同一个组件
+        ModelProgressTrack(downloaded, total)
+        if (downloaded > 0 && total > 0) {
+            Spacer(Modifier.height(4.u()))
+            Text(
+                fmtSize(downloaded) + " / " + fmtSize(total),
+                color = p.muted,
+                fontSize = 10.sp,
+            )
+        }
+    }
+}
+
+/**
+ * 细滚动条：Compose 的 LazyColumn 没有内置滚动条。
+ * 列表是 reverseLayout（index 0 在底部），所以进度 = 离底部像素 / 可滚动总长，0 = 底部、1 = 顶部。
+ * 拇指长度 = 可见高 / 内容高；内容不超过一屏时整条不画。
+ */
+@Composable
+private fun ChatScrollBar(listState: LazyListState, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    val info = listState.layoutInfo
+    val total = info.totalItemsCount
+    val visible = info.visibleItemsInfo
+    if (total == 0 || visible.isEmpty()) return
+    val span = (total - visible.size).coerceAtLeast(1)     // 可滚动的 item 跨度
+    if (total <= visible.size + 1) return                  // 没溢出就不画
+
+    // 全部按 item 序号算，不依赖内容高度估算：reverseLayout 下 index 0 在底部
+    val avgH = (visible.sumOf { it.size }.toFloat() / visible.size).coerceAtLeast(1f)
+    val pos = listState.firstVisibleItemIndex + listState.firstVisibleItemScrollOffset / avgH
+    val progress = (pos / span).coerceIn(0f, 1f)
+    val frac = (visible.size.toFloat() / total).coerceIn(0.06f, 1f)
+
+    BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
+        val h = constraints.maxHeight.toFloat()
+        val thumb = (h * frac).coerceAtLeast(with(density) { 24.dp.toPx() })
+        val top = (1f - progress) * (h - thumb)
+        Box(
+            Modifier.offset { IntOffset(0, top.roundToInt()) }
+                .fillMaxWidth()
+                .height(with(density) { thumb.toDp() })
+                .clip(RoundedCornerShape(2.u()))
+                .background(p.muted.copy(alpha = 0.45f)),
+        )
+    }
+}
+
+@Composable
+private fun TimeStamp(text: String, center: Boolean) {
+    val p = LocalPalette.current
+    Box(Modifier.fillMaxWidth().padding(vertical = 8.u()), contentAlignment = if (center) Alignment.Center else Alignment.CenterStart) {
+        Text(text, color = p.accent3, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun MessageBubble(m: Msg) {
+    val p = LocalPalette.current
+    val mine = m.role == "user"
+    val bg = when {
+        mine -> p.accent
+        m.role == "error" -> p.surface
+        else -> p.surface
+    }
+    val fg = when {
+        mine -> p.onAccent
+        m.role == "error" -> p.accentText
+        else -> p.text
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.u()),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+    ) {
+        Text(
+            m.content,
+            color = fg,
+            fontSize = 14.sp,
+            modifier = Modifier.widthIn(max = 312.u())
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 16.u(),
+                        topEnd = 16.u(),
+                        bottomStart = if (mine) 16.u() else 4.u(),
+                        bottomEnd = if (mine) 4.u() else 16.u(),
+                    ),
+                )
+                .background(bg)
+                .padding(horizontal = 14.u(), vertical = 10.u()),
+        )
+    }
+}
+
+@Composable
+fun AgentPage(state: AppState) {
+    val p = LocalPalette.current
+    val density = LocalDensity.current
+    // 长按弹出的菜单：哪张卡 + 手指位置（窗口坐标）
+    var menuFor by remember { mutableStateOf<Agent?>(null) }
+    var menuAt by remember { mutableStateOf(Offset.Zero) }
+    var pageAt by remember { mutableStateOf(Offset.Zero) }   // 本页左上角（窗口坐标）
+    var editing by remember { mutableStateOf<Agent?>(null) }
+    var deleting by remember { mutableStateOf<Agent?>(null) }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().onGloballyPositioned { pageAt = it.positionInWindow() },
+    ) {
+        val maxW = maxWidth
+        val maxH = maxHeight
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(start = 30.u(), end = 30.u(), top = 10.u(), bottom = 140.u()),
+            verticalArrangement = Arrangement.spacedBy(12.u()),
+        ) {
+            if (state.agents.isEmpty()) {
+                Spacer(Modifier.height(60.u()))
+                Text(t("agent.empty", state.lang), color = p.muted, fontSize = 13.sp)
+            }
+            state.agents.forEach { a ->
+                AgentCard(
+                    a = a,
+                    lang = state.lang,
+                    onClick = { state.activateAgent(a.id) },
+                    onLongClick = { at -> menuAt = at; menuFor = a },
+                )
+            }
+        }
+
+        // 长按菜单：Popup 按窗口坐标贴在手指上（DropdownMenu 只会挂在卡片锚点下方 = 卡片左下角）
+        menuFor?.let { a ->
+            val w = 168.u()
+            val h = 150.u()          // 3 项菜单的估算高，只用来把菜单夹在屏内
+            // Popup 的 offset 是相对**父布局**的，不是窗口 → 先减掉本页原点
+            val rel = menuAt - pageAt
+            val dx = with(density) { rel.x.toDp() }
+            val dy = with(density) { rel.y.toDp() }
+            val x = dx.coerceIn(8.u(), (maxW - w - 8.u()).coerceAtLeast(8.u()))
+            val y = dy.coerceIn(8.u(), (maxH - h - 8.u()).coerceAtLeast(8.u()))
+            Popup(
+                offset = with(density) { IntOffset(x.roundToPx(), y.roundToPx()) },
+                onDismissRequest = { menuFor = null },
+            ) {
+                Column(
+                    Modifier.width(w)
+                        .shadow(6.u(), RoundedCornerShape(10.u()))
+                        .clip(RoundedCornerShape(10.u())).background(p.surface)
+                        .padding(vertical = 4.u()),
+                ) {
+                    MenuRow(t("agent.menu.activate", state.lang), p.text) {
+                        menuFor = null
+                        state.activateAgent(a.id)
+                    }
+                    MenuRow(t("agent.menu.edit", state.lang), p.text) {
+                        menuFor = null
+                        editing = a
+                    }
+                    MenuRow(t("agent.menu.delete", state.lang), p.accentText) {
+                        menuFor = null
+                        deleting = a
+                    }
+                }
+            }
+        }
+    }
+
+    editing?.let { a ->
+        AgentEditDialog(
+            a = a,
+            lang = state.lang,
+            onDismiss = { editing = null },
+            onSave = { alias, lan, wan, note ->
+                state.editAgent(a.id, alias, lan, wan, note)
+                editing = null
+            },
+        )
+    }
+    deleting?.let { a ->
+        ConfirmDialogBox(
+            title = t("agent.delete.title", state.lang),
+            body = t("agent.delete.body", state.lang),
+            confirmText = t("agent.menu.delete", state.lang),
+            lang = state.lang,
+            onDismiss = { deleting = null },
+            onConfirm = {
+                state.deleteAgent(a.id)
+                deleting = null
+                state.toast = t("agent.deleted", state.lang)
+            },
+        )
+    }
+}
+
+/**
+ * 编辑智能体：名称 alias / 内网地址 / 外网地址 / 说明。
+ * 地址留空 = 该地址不用（只有外网时内网留空，只有内网时外网留空）。
+ */
+@Composable
+private fun AgentEditDialog(
+    a: Agent,
+    lang: Lang,
+    onDismiss: () -> Unit,
+    onSave: (alias: String, lan: String, wan: String, note: String) -> Unit,
+) {
+    val p = LocalPalette.current
+    var alias by remember { mutableStateOf(a.alias) }
+    var lan by remember { mutableStateOf(a.baseLan) }
+    var wan by remember { mutableStateOf(a.baseWan) }
+    var note by remember { mutableStateOf(a.note) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface)
+                .padding(20.u()),
+        ) {
+            Text(t("agent.edit.title", lang), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(14.u()))
+            EditField(t("agent.edit.alias", lang), alias, p) { alias = it }
+            EditField(t("agent.edit.lan", lang), lan, p) { lan = it }
+            EditField(t("agent.edit.wan", lang), wan, p) { wan = it }
+            EditField(t("agent.edit.note", lang), note, p) { note = it }
+            Spacer(Modifier.height(16.u()))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.u()), modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier.weight(1f).height(40.u()).clip(RoundedCornerShape(8.u())).background(p.control)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(t("common.cancel", lang), color = p.text, fontSize = 14.sp)
+                }
+                Box(
+                    Modifier.weight(1f).height(40.u()).clip(RoundedCornerShape(8.u())).background(p.accent)
+                        .clickable { onSave(alias.trim(), lan.trim(), wan.trim(), note.trim()) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(t("common.confirm", lang), color = p.onAccent, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+/** 一个单行输入框。 */
+@Composable
+private fun EditField(label: String, value: String, p: Palette, onChange: (String) -> Unit) {
+    Column(Modifier.padding(bottom = 10.u())) {
+        Text(label, color = p.muted, fontSize = 11.sp)
+        Spacer(Modifier.height(4.u()))
+        BasicTextFieldCompat(value, p, onChange)
+    }
+}
+
+/** 长按菜单里的一行。 */
+@Composable
+private fun MenuRow(text: String, color: Color, onClick: () -> Unit) {
+    Text(
+        text,
+        color = color,
+        fontSize = 14.sp,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 16.u(), vertical = 12.u()),
+    )
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun AgentCard(a: Agent, lang: Lang, onClick: () -> Unit, onLongClick: (Offset) -> Unit = {}) {
+    val p = LocalPalette.current
+    var origin by remember { mutableStateOf(Offset.Zero) }    // 卡片左上角（窗口坐标）
+    var downAt by remember { mutableStateOf(Offset.Zero) }    // 最近一次按下点（卡片内坐标）
+    Column(
+        Modifier.fillMaxWidth()
+            .then(if (a.active) Modifier.border(1.u(), p.accent, RoundedCornerShape(12.u())) else Modifier)
+            .clip(RoundedCornerShape(12.u())).background(p.surface)
+            .onGloballyPositioned { origin = it.positionInWindow() }
+            // 只记按下点、不消费事件：点击/长按仍由 combinedClickable 处理
+            .pointerInput(a.id) {
+                awaitPointerEventScope {
+                    while (true) downAt = awaitFirstDown(requireUnconsumed = false).position
+                }
+            }
+            .combinedClickable(onClick = onClick, onLongClick = { onLongClick(origin + downAt) })
+            .padding(16.u()),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(a.displayName, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f), maxLines = 1)
+            if (a.active) {
+                Text(
+                    t("agent.active", lang),
+                    color = p.onAccent2,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(6.u())).background(p.accent2)
+                        .padding(horizontal = 8.u(), vertical = 3.u()),
+                )
+            }
+        }
+        // 双地址都列出来（内网 + 外网），有哪个显示哪个
+        if (a.baseLan.isNotBlank() || a.baseWan.isNotBlank()) {
+            Spacer(Modifier.height(6.u()))
+            if (a.baseLan.isNotBlank()) {
+                Text(t("agent.lan", lang) + " " + a.baseLan, color = p.muted, fontSize = 12.sp, maxLines = 1)
+            }
+            if (a.baseWan.isNotBlank()) {
+                Text(t("agent.wan", lang) + " " + a.baseWan, color = p.muted, fontSize = 12.sp, maxLines = 1)
+            }
+        } else {
+            Spacer(Modifier.height(6.u()))
+            Text(a.base, color = p.muted, fontSize = 12.sp)
+        }
+        if (a.note.isNotBlank()) {
+            Spacer(Modifier.height(8.u()))
+            Text(a.note, color = p.text, fontSize = 13.sp, maxLines = 3)
+        }
+        if (a.intro.isNotBlank()) {
+            Spacer(Modifier.height(8.u()))
+            Text(a.intro, color = p.text, fontSize = 13.sp, maxLines = 3)
+        }
+        Spacer(Modifier.height(8.u()))
+        Text(
+            t("agent.key", lang) + " " + a.key.take(4) + "••••" + a.key.takeLast(4),
+            color = p.muted,
+            fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
+fun SettingsPage(state: AppState, scope: CoroutineScope) {
+    val p = LocalPalette.current
+    var confirmClear by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(start = 30.u(), end = 30.u(), top = 10.u(), bottom = 140.u()),
+        verticalArrangement = Arrangement.spacedBy(12.u()),
+    ) {
+        SettingCard(t("set.display", state.lang)) {
+            Text(t("set.theme", state.lang), color = p.text, fontSize = 14.sp)
+            Spacer(Modifier.height(8.u()))
+            Segmented(
+                options = listOf(
+                    ThemeMode.System to t("set.themeSystem", state.lang),
+                    ThemeMode.Light to t("set.themeLight", state.lang),
+                    ThemeMode.Dark to t("set.themeDark", state.lang),
+                ),
+                selected = state.theme,
+            ) { state.setTheme(it, scope) }
+
+            Spacer(Modifier.height(18.u()))
+            Text(t("set.lang", state.lang), color = p.text, fontSize = 14.sp)
+            Spacer(Modifier.height(8.u()))
+            Segmented(
+                options = listOf(Lang.Zh to langLabel(Lang.Zh), Lang.En to langLabel(Lang.En)),
+                selected = state.lang,
+            ) { state.setLang(it, scope) }
+
+            Spacer(Modifier.height(18.u()))
+            Text(t("set.timeMode", state.lang), color = p.text, fontSize = 14.sp)
+            Spacer(Modifier.height(8.u()))
+            Segmented(
+                options = listOf(
+                    TimeMode.PerMsg to t("set.perMsg", state.lang),
+                    TimeMode.PerBatch to t("set.perBatch", state.lang),
+                ),
+                selected = state.timeMode,
+            ) { state.setTimeMode(it, scope) }
+            if (state.timeMode == TimeMode.PerBatch) {
+                Spacer(Modifier.height(8.u()))
+                Text(t("set.perBatchHint", state.lang), color = p.muted, fontSize = 11.sp)
+            }
+        }
+
+        SettingCard(t("set.glasses", state.lang)) {
+            GlassesDevicePicker(state, scope)
+            Spacer(Modifier.height(18.u()))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    String.format(
+                        Locale.getDefault(), t("set.dataFormat", state.lang),
+                        state.msgCount, fmtSize(state.msgBytes),
+                    ),
+                    color = p.text,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    t("set.clearHistory", state.lang),
+                    color = p.accentText,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { confirmClear = true }
+                        .padding(vertical = 6.u(), horizontal = 4.u()),
+                )
+            }
+        }
+
+        SettingCard(t("model.info", state.lang)) { ModelInfoSection(state, scope) }
+
+        SettingCard(t("set.about", state.lang)) {
+            val ctx = LocalContext.current
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    t("set.version", state.lang) + " " + BuildConfig.VERSION_NAME,
+                    color = p.muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                // 项目页：点开走系统浏览器
+                Text(
+                    PROJECT_HOST,
+                    color = p.accent,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { ctx.openUrl(PROJECT_URL) }
+                        .padding(start = 8.u(), top = 4.u(), bottom = 4.u()),
+                )
+            }
+        }
+    }
+
+    if (confirmClear) {
+        Dialog(onDismissRequest = { confirmClear = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.u()))
+                    .background(p.surface)
+                    .padding(20.u()),
+            ) {
+                Text(t("set.clearConfirm", state.lang), color = p.text, fontSize = 15.sp)
+                Spacer(Modifier.height(18.u()))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.u()), modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier.weight(1f).height(40.u())
+                            .clip(RoundedCornerShape(8.u())).background(p.control)
+                            .clickable { confirmClear = false },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(t("common.cancel", state.lang), color = p.text, fontSize = 14.sp)
+                    }
+                    Box(
+                        Modifier.weight(1f).height(40.u())
+                            .clip(RoundedCornerShape(8.u())).background(p.accent)
+                            .clickable {
+                                confirmClear = false
+                                state.clearHistory()
+                                state.toast = t("set.clearDone", state.lang)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(t("common.confirm", state.lang), color = p.onAccent, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 单行文本输入（Material3 TextField 主题跟设计稿差太多，这里用 BasicTextField 自己画）。
+ */
+@Composable
+private fun BasicTextFieldCompat(value: String, p: Palette, onChange: (String) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(8.u()))
+            .background(p.control)
+            .then(if (focused) Modifier.border(1.u(), p.accent, RoundedCornerShape(8.u())) else Modifier)
+            .padding(horizontal = 12.u(), vertical = 10.u()),
+    ) {
+        if (value.isEmpty()) {
+            Text(" ", color = p.muted, fontSize = 14.sp)
+        }
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            textStyle = androidx.compose.ui.text.TextStyle(color = p.text, fontSize = 14.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(p.accent),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused },
+        )
+    }
+}
+
+/** 通用确认框（标题 + 正文 + 取消/确认）。 */
+@Composable
+fun ConfirmDialogBox(
+    title: String,
+    body: String,
+    confirmText: String,
+    lang: Lang,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface)
+                .padding(20.u()),
+        ) {
+            Text(title, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.u()))
+            Text(body, color = p.muted, fontSize = 13.sp)
+            Spacer(Modifier.height(18.u()))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.u()), modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier.weight(1f).height(40.u()).clip(RoundedCornerShape(8.u())).background(p.control)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(t("common.cancel", lang), color = p.text, fontSize = 14.sp)
+                }
+                Box(
+                    Modifier.weight(1f).height(40.u()).clip(RoundedCornerShape(8.u())).background(p.accent)
+                        .clickable { onConfirm() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(confirmText, color = p.onAccent, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+/** 字节数 → 人类可读（KB / MB）。 */
+internal fun fmtSize(bytes: Long): String =
+    if (bytes >= 1024 * 1024) String.format(Locale.getDefault(), "%.1fMB", bytes / 1024.0 / 1024.0)
+    else String.format(Locale.getDefault(), "%dKB", bytes / 1024)
+
+/**
+ * 识别模型信息（settings 页）：名称 + 大小 + 下载状态。
+ * 模型不在 APK 里（首次启动下载），这里显示下载进度与体积。
+ */
+@Composable
+private fun ModelInfoSection(state: AppState, scope: CoroutineScope) {
+    val p = LocalPalette.current
+    var info by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    LaunchedEffect(Unit) { info = state.modelInfo() }
+
+    val (name, size) = info ?: (ModelDownloader.DISPLAY_NAME to state.modelTotal)
+    Column {
+        Text(t("model.name", state.lang), color = p.muted, fontSize = 11.sp)
+        Spacer(Modifier.height(4.u()))
+        Text(name, color = p.text, fontSize = 13.sp)
+        Spacer(Modifier.height(8.u()))
+        Text(t("model.size", state.lang), color = p.muted, fontSize = 11.sp)
+        Spacer(Modifier.height(4.u()))
+        Text(fmtSize(size), color = p.text, fontSize = 13.sp)
+        Spacer(Modifier.height(8.u()))
+        when {
+            state.modelReady -> Text(t("model.downloaded", state.lang), color = p.accent2, fontSize = 12.sp)
+            state.modelDownloading -> {
+                // 下载中：文字 + 进度条（与 home 页同一个组件）
+                val pct = if (state.modelTotal > 0)
+                    (state.modelDownloaded * 100 / state.modelTotal).toInt().coerceIn(0, 100) else 0
+                Text(
+                    t("model.downloading", state.lang) + (if (state.modelTotal > 0) "  $pct%" else ""),
+                    color = p.muted, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.u()))
+                ModelProgressTrack(state.modelDownloaded, state.modelTotal)
+                if (state.modelDownloaded > 0 && state.modelTotal > 0) {
+                    Spacer(Modifier.height(4.u()))
+                    Text(
+                        fmtSize(state.modelDownloaded) + " / " + fmtSize(state.modelTotal),
+                        color = p.muted, fontSize = 10.sp,
+                    )
+                }
+            }
+            else -> {
+                Text(
+                    t("model.failed", state.lang) +
+                        (if (state.modelError.isNotBlank()) " " + tf(state.modelError, state.lang) else ""),
+                    color = p.accentText, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(4.u()))
+                Text(
+                    t("model.retry", state.lang),
+                    color = p.accent,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { state.ensureModel(scope) }.padding(vertical = 4.u()),
+                )
+            }
+        }
+        // 下载源说明（致谢）
+        Spacer(Modifier.height(10.u()))
+        Text(t("model.source", state.lang), color = p.muted, fontSize = 11.sp)
+    }
+}
+
+/** 进度条本体（底槽 + 已下载段）。home 页与 settings 页共用。 */
+@Composable
+fun ModelProgressTrack(downloaded: Long, total: Long) {
+    val p = LocalPalette.current
+    val pct = if (total > 0) (downloaded * 100 / total).toInt().coerceIn(0, 100) else 0
+    Box(
+        Modifier.fillMaxWidth().height(4.u())
+            .clip(RoundedCornerShape(2.u())).background(p.control),
+    ) {
+        if (pct > 0) {
+            Box(
+                Modifier.fillMaxWidth(pct / 100f).height(4.u())
+                    .clip(RoundedCornerShape(2.u())).background(p.accent),
+            )
+        }
+    }
+}
+
+/**
+ * "眼镜设备"选择器：下拉列出**已配对**的蓝牙设备，选中后做 HELLO 握手探活，
+ * 交换版本号；握手成功才算选中（失败只显示错误，不改 glassesAddress）。
+ */
+@Composable
+private fun GlassesDevicePicker(state: AppState, scope: CoroutineScope) {
+    val p = LocalPalette.current
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { state.refreshBonded() }
+
+    val current = state.bondedDevices.firstOrNull { it.second == state.glassesAddress }
+    val label = current?.first ?: state.glassesAddress ?: t("set.glassesNone", state.lang)
+
+    Column {
+        Box {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.u())).background(p.control)
+                    .clickable { open = true }
+                    .padding(horizontal = 14.u(), vertical = 12.u()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label,
+                    color = if (current != null) p.text else p.muted,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                )
+                Text("▾", color = p.muted, fontSize = 13.sp)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                if (state.bondedDevices.isEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text(t("set.glassesNone", state.lang), color = p.muted, fontSize = 13.sp) },
+                        onClick = { open = false },
+                    )
+                }
+                state.bondedDevices.forEach { (name, addr) ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(name, color = p.text, fontSize = 14.sp)
+                                Text(addr, color = p.muted, fontSize = 11.sp)
+                            }
+                        },
+                        onClick = {
+                            open = false
+                            state.selectGlasses(addr, scope)
+                        },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.u()))
+        Text(
+            when {
+                state.glassesProbing -> t("set.glassesProbing", state.lang)
+                state.glassesStatus.isNotBlank() -> tf(state.glassesStatus, state.lang)
+                state.glassesVersion.isNotBlank() ->
+                    t("set.glassesVersion", state.lang) + " " + state.glassesVersion
+                else -> t("set.glassesHint", state.lang)
+            },
+            color = if (state.glassesStatus.startsWith("err.")) p.accentText else p.muted,
+            fontSize = 11.sp,
+        )
+        if (state.glassesAddress != null && !state.glassesProbing) {
+            Spacer(Modifier.height(10.u()))
+            Text(
+                t("set.glassesForget", state.lang),
+                color = p.accentText,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable { state.forgetGlasses(scope) }
+                    .padding(vertical = 6.u()),
+            )
+        }
+    }
+}
+
+/** 设置页卡片：一组选项（卡片标题 + 内容）。 */
+@Composable
+private fun SettingCard(title: String, content: @Composable () -> Unit) {
+    val p = LocalPalette.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.u())).background(p.surface).padding(16.u()),
+    ) {
+        Text(title, color = p.muted, fontSize = 11.sp)
+        Spacer(Modifier.height(12.u()))
+        content()
+    }
+}
+
+@Composable
+private fun <T> Segmented(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.u())).background(p.control)
+            .padding(4.u()),
+    ) {
+        options.forEach { (value, label) ->
+            val on = value == selected
+            Box(
+                Modifier.weight(1f).height(36.u())
+                    .then(if (on) Modifier.clip(RoundedCornerShape(6.u())).background(p.accent) else Modifier)
+                    .clickable { onSelect(value) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, color = if (on) p.onAccent else p.muted, fontSize = 13.sp)
+            }
+        }
+    }
+}

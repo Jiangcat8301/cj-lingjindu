@@ -1,0 +1,21 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+.codegraph/
+
+# 二进制依赖，跑 phone/fetch-deps.sh 拉回来
+phone/app/libs/*.aar
+phone/app/src/main/assets/paraformer/*.onnx
+
+# 原型 / 设计文档 / 图标源图不进仓库（只在本机迭代）
+phone/ui-emulator/
+phone/project-ai-md/
+glasses/ui-emulator/
+glasses/project-ai-md/
+phone/icon*.png
+glasses/icon*.png

@@ -1,0 +1,1347 @@
+package com.youthimpacthub.lingjindu.mobile
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+enum class Page { Chat, Agent, Settings }
+
+/** 长按录音的拖动方向。 */
+enum class VoiceDrag { None, Up, Down }
+
+/** 全量状态 + 动作。够小就不上 ViewModel。 */
+class AppState(private val ctx: Context) {
+    val db = Db(ctx)
+
+    var lang by mutableStateOf(Lang.Zh)
+        private set
+    var timeMode by mutableStateOf(TimeMode.PerMsg)
+        private set
+    var theme by mutableStateOf(ThemeMode.System)
+        private set
+    var page by mutableStateOf(Page.Chat)
+
+    var agents by mutableStateOf<List<Agent>>(emptyList())
+        private set
+    var active by mutableStateOf<Agent?>(null)
+        private set
+    var sessions by mutableStateOf<List<Session>>(emptyList())
+        private set
+    var sessionId by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * 眼镜端点了"开始新会话"：下一次发消息必须新建 session，
+     * 不能被 refreshSessions() 自动选回最近那条。
+     */
+    var newSessionPending by mutableStateOf(false)
+        private set
+    var messages by mutableStateOf<List<Msg>>(emptyList())
+        private set
+
+    /** 当前活跃 agent 的本地历史：条数与内容总字节数（设置页展示）。 */
+    var msgCount by mutableStateOf(0)
+        private set
+    var msgBytes by mutableStateOf(0L)
+        private set
+
+    /* ---------- 眼镜端（蓝牙） ---------- */
+    /** 已配对的蓝牙设备：名字 → MAC */
+    var bondedDevices by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+    /** 选中的眼镜端 MAC（握手成功才落库） */
+    var glassesAddress by mutableStateOf<String?>(null)
+        private set
+    /** 眼镜端 App 版本（来自 HELLO_ACK） */
+    var glassesVersion by mutableStateOf("")
+        private set
+    /** 配对凭证（眼镜端首次连接时下发；空 = 还没配对过） */
+    var glassesToken by mutableStateOf("")
+        private set
+    /**
+     * 正在重连。**必须 @Volatile**：它在 Link 的 worker 线程里置位、在 IO 协程里清零，
+     * 不加 @Volatile 时跨线程可能读到旧值 → 一次失败被多路 onState 各排一个重连队列，
+     * 连接被反复 interrupt/重建 = 眼镜屏上"名字 ↔ 未连接"狂闪（2026-12-14 定位）。
+     */
+    @Volatile
+    private var reconnecting = false
+    /** 眼镜端连接状态：存 tf() 的 key（渲染时才翻，切语言跟着变；`err.` 开头 = 出错） */
+    var glassesStatus by mutableStateOf("")
+        private set
+    /** 正在探活 */
+    var glassesProbing by mutableStateOf(false)
+        private set
+
+    /** 正在探活的设备 MAC；握手成功才落库 */
+    private var pendingAddress: String? = null
+
+    /** 刚执行了"取消配对"：断开是预期的，别再自动重连（跨线程读写，理由同 reconnecting） */
+    @Volatile
+    private var unpairing = false
+
+    // 显式标注类型：lambda 里引用 link 会造成类型推断递归
+    private val link: Link = Link(
+        onState = { st ->
+            if (st.connected) {
+                glassesVersion = st.glassesVersion
+                // 首次配对才有 newToken；沿用旧 token 时保持原值
+                if (st.newToken.isNotBlank()) glassesToken = st.newToken
+                glassesStatus = if (st.newToken.isNotBlank())
+                    "glasses.paired|${st.deviceName}|${st.glassesVersion}"
+                else
+                    "glasses.connected|${st.deviceName}|${st.glassesVersion}"
+                val addr = pendingAddress
+                if (addr != null) {
+                    glassesAddress = addr
+                    val tok = glassesToken
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        Prefs.setGlasses(ctx, addr, st.glassesVersion, tok)
+                    }
+                }
+            } else if (st.error.isNotBlank()) {
+                if (unpairing) {
+                    // 取消配对后的断开是预期的，别覆盖"已取消配对"提示，也别重连
+                    unpairing = false
+                } else {
+                    glassesStatus = st.error           // Link 给的就是 err.* key
+                    scheduleReconnect()          // 眼镜 App 重启 → 断了自动重连
+                }
+            } else {
+                glassesStatus = ""
+            }
+            glassesProbing = false
+        },
+        onWav = { wav, reqId ->
+            // 眼镜录音到了：本地 ASR → 指令本身先回眼镜（chat 页显示）→ 存 session 并问 agent
+            glassesWav(wav, reqId)
+        },
+        onHistoryReq = { before ->
+            val (items, hasMore) = historyPage(before)
+            link.sendHistory(items, hasMore)
+        },
+        onAgentListReq = {
+            // 眼镜设置页要看"手机上已注册的智能体"：回 id + 名字（有别名时 = "别名 (id)"）
+            link.sendAgents(db.agents().map { it.id to it.label })
+        },
+        onSetAgent = { id ->
+            if (id.isNotBlank()) {
+                // 不能在读帧线程里直接换 agent：activateAgent 会重连（要中断当前 worker），
+                // 那会把正在跑的这个线程自己打断 → 换成后台线程做
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    activateAgent(id)
+                }
+            }
+        },
+        onUnpair = {
+            // 眼镜端点"清除配对"：手机端也忘掉这台眼镜
+            unpairing = true
+            glassesAddress = null
+            glassesVersion = ""
+            glassesToken = ""
+            glassesStatus = "glasses.unpaired"
+            link.close()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                Prefs.clearGlasses(ctx)
+            }
+        },
+        onSessionListReq = {
+            // 眼镜端设置页"选择会话"：回最近 10 条会话摘要 + 当前会话 id
+            val a = active
+            val briefs = if (a == null) emptyList() else db.sessionBriefs(a.id, 10)
+            link.sendSessions(briefs, sessionId ?: "")
+        },
+        onSetSession = { id ->
+            // 眼镜端切换会话：id 为空 = 开始新会话（下一条消息自己建 session）
+            if (id.isBlank()) newSessionPending = true      // 别被 refreshSessions 自动选回去
+            messageOf(id.ifBlank { null })
+            val a = active
+            val briefs = if (a == null) emptyList() else db.sessionBriefs(a.id, 10)
+            link.sendSessions(briefs, sessionId ?: "")
+        },
+    )
+
+    /** 眼镜端 App 重启后 socket 会断，手机这边没有重连 → 断线后按已选设备自动重连。 */
+    private fun scheduleReconnect() {
+        val addr = glassesAddress ?: return
+        if (reconnecting) return
+        reconnecting = true
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            kotlinx.coroutines.delay(2500)
+            reconnecting = false
+            try {
+                val dev = android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr)
+                pendingAddress = addr
+                link.connect(dev, glassesToken, active?.label ?: "")
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** 重新读已配对蓝牙设备（设置页打开时调） */
+    fun refreshBonded() {
+        bondedDevices = link.bondedDevices()
+    }
+
+    /**
+     * 选一个已配对设备当眼镜端：连上去做 HELLO 握手，交换版本号与配对凭证。
+     *
+     * token 只在"选的就是上次配对的那台"时才带；选别的设备、或本地还没配对过 → 空 token，
+     * 眼镜端会把它当首次配对，生成新 token 下发。探活失败就不选中（glassesAddress 不变）。
+     */
+    fun selectGlasses(address: String, scope: CoroutineScope) {
+        val dev = try {
+            android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(address)
+        } catch (t: Throwable) {
+            glassesStatus = "err.glasses.deviceMissing"
+            return
+        }
+        pendingAddress = address
+        glassesProbing = true
+        val paired = address == glassesAddress
+        glassesStatus = if (paired) "glasses.connecting" else "glasses.pairing"
+        link.connect(dev, if (paired) glassesToken else "", active?.label ?: "")
+    }
+
+    /** 眼镜录音 → 本地 ASR → 指令先回眼镜 → 存进当前 session 并问 agent → 回复也回眼镜。 */
+    private val asr = AsrRunner(ctx.applicationContext)
+    private fun glassesWav(wav: ByteArray, reqId: Int) {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            val text = try { asr.run(wav) } catch (t: Throwable) { null }
+            if (text.isNullOrBlank()) {
+                link.sendText(t("voice.notHeard", lang), reqId)
+                return@launch
+            }
+            val replyId = send(text) { userId, ts ->
+                link.sendMine(text, reqId, userId, ts)   // 指令本身先回眼镜的 chat 页（右对齐）
+            }
+            val reply = messages.lastOrNull()
+            if (reply != null && reply.role != "user") {
+                link.sendText(reply.content, reqId, replyId, reply.ts)
+            }
+        }
+    }
+
+    /**
+     * 眼镜要更早的一页历史：before = 眼镜手上最早那条消息的 id（0 = 从最新开始）。
+     * 返回一页（20 条）+ 是否还有更早的。
+     */
+    fun historyPage(before: Long, count: Int = 20): Pair<List<Proto.HistItem>, Boolean> {
+        val sid = sessionId ?: return emptyList<Proto.HistItem>() to false
+        val (rows, hasMore) = if (before <= 0L) {
+            // before=0：取最新 count 条
+            val all = db.messages(sid)
+            val take = all.takeLast(count)
+            val older = all.dropLast(count)
+            take to (older.isNotEmpty())
+        } else {
+            db.messagesBefore(sid, before, count)
+        }
+        val items = rows.map { m -> Proto.HistItem(m.id, m.content, m.role == "user", m.ts) }
+        return items to hasMore
+    }
+
+    /** 忘掉当前配对：清本地 token 与选中项，下次连接会重新配对。 */
+    fun forgetGlasses(scope: CoroutineScope) {
+        glassesAddress = null
+        glassesVersion = ""
+        glassesToken = ""
+        glassesStatus = "glasses.forgot"
+        link.close()
+        scope.launch { Prefs.clearGlasses(ctx) }
+    }
+
+    var drawer by mutableStateOf(false)
+    var scan by mutableStateOf(false)
+    var listening by mutableStateOf(false)
+    var sending by mutableStateOf(false)
+    var busyText by mutableStateOf<String?>(null)
+
+    /* ---------- 识别模型（不再捆在 APK 里，首次启动下载） ---------- */
+    /** 模型是否就绪；false = agent（语音）功能不可用 */
+    var modelReady by mutableStateOf(false)
+    /** 已下载字节 */
+    var modelDownloaded by mutableStateOf(0L)
+    /** 模型总字节 */
+    var modelTotal by mutableStateOf(0L)
+    /** 下载出错时的提示（空 = 没出错） */
+    var modelError by mutableStateOf("")
+    /** 正在下载中 */
+    var modelDownloading by mutableStateOf(false)
+    var toast by mutableStateOf<String?>(null)
+
+    /** 长按录音的手势方向：None=正常录音中，Up=已上滑（提示"进入确认模式"），Down=已下滑（提示"取消录音"）。 */
+    var dragMode by mutableStateOf(VoiceDrag.None)
+        private set
+
+    /** 待确认对话框：ASR 文本（null = 还没出字）。 */
+    var confirmText by mutableStateOf<String?>(null)
+        private set
+    /** 待确认模式已激活（对话框可见）。 */
+    var confirming by mutableStateOf(false)
+        private set
+
+    /** 拖动方向变化时更新（用于实时反馈）。 */
+    fun updateDragMode(mode: VoiceDrag) {
+        dragMode = mode
+    }
+
+    /** 抬起且判定为上滑 → 打开确认框，文本稍后由 ASR 填进来。 */
+    fun openConfirm() {
+        dragMode = VoiceDrag.None
+        confirming = true
+        confirmText = null
+    }
+
+    /** ASR 出字 → 填进确认框。空文本 = 识别失败，直接关掉确认框。 */
+    fun confirmReady(text: String?) {
+        if (text.isNullOrBlank()) {
+            confirming = false
+            confirmText = null
+            return
+        }
+        confirmText = text
+    }
+
+    /** 关掉确认框（叉 = 取消这次输入；勾 = 发送后也走这里）。 */
+    fun closeConfirm() {
+        confirming = false
+        confirmText = null
+    }
+
+    suspend fun init() {
+        val (mode, l, th) = Prefs.read(ctx)
+        timeMode = mode
+        lang = l
+        theme = th
+        val (addr, ver, tok) = Prefs.readGlasses(ctx)
+        glassesAddress = addr
+        glassesVersion = ver
+        glassesToken = tok
+        load()
+        refreshBonded()
+        // 内外网选路：不再轮询探活，改成每条消息发送前探一次（结果 10 分钟内复用），见 basesFor()
+        // 识别模型：首次启动自动下载（不再捆在 APK 里）
+        modelReady = ModelDownloader.ready(ctx)
+        if (!modelReady) ensureModel(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
+        // 眼镜端主动配对时连本机的配对端口（手机当 server）
+        link.startPairServer { glassesAddr, token, gVersion ->
+            // 回调在蓝牙线程 → 状态更新切回主线程
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            main.post {
+                // 眼镜端带着它生成的 token 来的 → 存下来，之后走数据通道就用它
+                glassesAddress = glassesAddr
+                glassesVersion = gVersion
+                glassesToken = token
+                glassesStatus = "glasses.pairedByGlasses|$gVersion"
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    Prefs.setGlasses(ctx, glassesAddr, gVersion, token)
+                }
+                // 配对完成后自动接上数据通道
+                val dev = try {
+                    android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(glassesAddr)
+                } catch (t: Throwable) {
+                    null
+                }
+                if (dev != null) {
+                    pendingAddress = glassesAddr
+                    link.connect(dev, token, active?.label ?: "")
+                }
+            }
+        }
+        // 上次选过的眼镜端：自动重连（眼镜 App 需要在前台）
+        if (!addr.isNullOrBlank()) {
+            val dev = try {
+                android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr)
+            } catch (t: Throwable) {
+                null
+            }
+            if (dev != null) {
+                pendingAddress = addr
+                link.connect(dev, tok, active?.label ?: "")
+            }
+        }
+    }
+
+    fun load() {
+        agents = db.agents()
+        active = agents.firstOrNull { it.active } ?: agents.firstOrNull()
+        refreshSessions()
+    }
+
+    private fun refreshSessions() {
+        val a = active
+        if (a == null) {
+            sessions = emptyList()
+            sessionId = null
+            messages = emptyList()
+            msgCount = 0
+            msgBytes = 0L
+            return
+        }
+        sessions = db.sessions(a.id)
+        val cur = sessionId
+        if (newSessionPending) {
+            // 眼镜端要开新会话：保持"没有当前会话"，下一条消息才建新的
+            sessionId = null
+            messages = emptyList()
+        } else if (cur == null || sessions.none { it.id == cur }) {
+            messageOf(sessions.firstOrNull()?.id)
+        } else {
+            messages = db.messages(cur)
+        }
+        val (n, bytes) = db.stats(a.id)
+        msgCount = n
+        msgBytes = bytes
+    }
+
+    /** 清空当前活跃 agent 的全部本地历史消息（会话与消息一起删）。 */
+    fun clearHistory() {
+        val a = active ?: return
+        db.clearMessages(a.id)
+        sessionId = null
+        messages = emptyList()
+        refreshSessions()
+    }
+
+    private fun messageOf(id: String?) {
+        sessionId = id
+        messages = id?.let { db.messages(it) } ?: emptyList()
+    }
+
+    fun pick(id: String) {
+        newSessionPending = false
+        messageOf(id)
+        drawer = false
+    }
+
+    fun newSession() {
+        newSessionPending = true       // 下一条消息建新 session
+        messageOf(null)
+        drawer = false
+    }
+
+    /**
+     * 这个 agent 的候选 base 列表（**内网优先，外网兜底**）。
+     *
+     * 排序由**发送前那一次探活**决定（不轮询）：内网通 → 内网在前；不通 → 外网在前。
+     * 内网地址一直留在库里，换回同一网络时下一次发送就能用上。
+     */
+    private suspend fun basesFor(a: Agent): List<String> {
+        val lan = a.baseLan.ifBlank { a.base }
+        val wan = a.baseWan
+        if (lan.isBlank()) return listOf(wan)
+        if (wan.isBlank()) return listOf(lan)
+        return if (lanAlive(a, lan)) listOf(lan, wan) else listOf(wan, lan)
+    }
+
+    /** agent id → (上次探活时刻, 内网是否通) */
+    private val lanProbe = mutableMapOf<String, Pair<Long, Boolean>>()
+
+    /** 内网是否可达：10 分钟内探过的直接复用，过期才真探一次。 */
+    private suspend fun lanAlive(a: Agent, lan: String): Boolean {
+        val now = System.currentTimeMillis()
+        lanProbe[a.id]?.let { (at, ok) -> if (now - at < PROBE_TTL_MS) return ok }
+        val ok = Net.health(lan)
+        lanProbe[a.id] = now to ok
+        return ok
+    }
+
+    /** 编辑 agent：alias / 内网地址 / 外网地址 / 说明。 */
+    fun editAgent(id: String, alias: String, baseLan: String, baseWan: String, note: String) {
+        db.updateAgent(id, alias, baseLan, baseWan, note)
+        agents = db.agents()
+        active = agents.firstOrNull { it.active }
+        // 改了显示名 → 眼镜端要重新握手才拿到新的 "别名 (id)"
+        if (id == active?.id) syncAgentToGlasses()
+    }
+
+    /** 删除 agent（连同会话与消息）。 */
+    fun deleteAgent(id: String) {
+        db.deleteAgent(id)
+        lanProbe.remove(id)
+        agents = db.agents()
+        active = agents.firstOrNull { it.active }
+        if (active == null) {
+            sessionId = null
+            messages = emptyList()
+        }
+        refreshSessions()
+    }
+
+    fun activateAgent(id: String) {
+        db.activate(id)
+        agents = db.agents()
+        active = agents.firstOrNull { it.active }
+        sessionId = null
+        refreshSessions()
+        // 换 agent 后要重新握手，否则眼镜还以为旧 agent 在位（agent 名是握手时带过去的）
+        syncAgentToGlasses()
+    }
+
+    /** 重新握手把当前 agent 的显示名带给眼镜（换 agent / 改别名后调）。 */
+    private fun syncAgentToGlasses() {
+        val addr = glassesAddress?.takeIf { it.isNotBlank() } ?: return
+        try {
+            link.connect(
+                android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr),
+                glassesToken, active?.label ?: "",
+            )
+        } catch (_: Throwable) {}
+    }
+
+    fun setLang(l: Lang, scope: CoroutineScope) {
+        lang = l
+        scope.launch { Prefs.setLang(ctx, l) }
+    }
+
+    fun setTimeMode(m: TimeMode, scope: CoroutineScope) {
+        timeMode = m
+        scope.launch { Prefs.setTime(ctx, m) }
+    }
+
+    fun setTheme(m: ThemeMode, scope: CoroutineScope) {
+        theme = m
+        scope.launch { Prefs.setTheme(ctx, m) }
+    }
+
+    /**
+     * 下载识别模型（幂等）：已下好直接置 modelReady。
+     * 进度写进 modelDownloaded / modelTotal，home 页显示。
+     */
+    fun ensureModel(scope: CoroutineScope) {
+        if (modelDownloading) return
+        if (ModelDownloader.ready(ctx)) {
+            modelReady = true
+            return
+        }
+        modelDownloading = true
+        modelError = ""
+        scope.launch {
+            ModelDownloader.download(
+                ctx = ctx,
+                onProgress = { done, total ->
+                    modelDownloaded = done
+                    modelTotal = total
+                },
+                onDone = {
+                    modelReady = true
+                    modelDownloading = false
+                },
+                onError = { msg ->
+                    modelError = msg
+                    modelDownloading = false
+                },
+            )
+        }
+    }
+
+    /** 模型信息（settings 页显示）：名称 + 大小。 */
+    suspend fun modelInfo(): Pair<String, Long> =
+        ModelDownloader.DISPLAY_NAME to ModelDownloader.totalSize(ctx)
+
+    /**
+     * 发一条用户消息并取回复。
+     * onUserMsg 在用户消息落库后立刻回调（带 id 与时间戳），眼镜端靠它把"我说的"先回屏。
+     * 返回 agent 回复的消息 id。
+     */
+    suspend fun send(text: String, onUserMsg: ((Long, Long) -> Unit)? = null): Long {
+        val a = active ?: run { toast = t("voice.noAgent", lang); return 0L }
+        var sid = sessionId
+        if (sid == null) {
+            sid = newId()
+            db.createSession(sid, a.id)
+            sessionId = sid
+            newSessionPending = false      // 新会话已建成
+        }
+        val userTs = System.currentTimeMillis()
+        val userId = db.addMessage(sid, "user", text, userTs)
+        onUserMsg?.invoke(userId, userTs)
+        messages = db.messages(sid)
+        sending = true
+        var replyId = 0L
+        try {
+            // 双地址：内网优先，外网兜底（哪个通用哪个）
+            val reply = Net.chatAny(basesFor(a), a.key, a.name, sid, text)
+            replyId = db.addMessage(sid, "assistant", reply.text)
+        } catch (e: Throwable) {
+            // shortcut: 错误消息落库时已翻好，之后切语言不会跟着变（要跟就得存 key 而不是成品文案）
+            replyId = db.addMessage(sid, "error", t("chat.failed", lang) + tf(e.message ?: "", lang))
+        } finally {
+            sending = false
+            messages = db.messages(sid)
+            refreshSessions()
+        }
+        return replyId
+    }
+
+    /**
+     * 扫到的配对码是否指向已注册的 agent（同一个 Agent ID = 地址里的 /p/<id> 段）。
+     * UI 拿它弹"是否覆盖"，null = 新 agent。
+     */
+    fun existingAgent(raw: String): Agent? {
+        val profile = raw.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
+        return db.agents().firstOrNull { a ->
+            listOf(a.baseLan, a.baseWan, a.base).any { it.substringAfter("/p/", "") == profile }
+        }
+    }
+
+    /**
+     * 配对码 → 探活 → 取名 → 自我介绍 → 落库并设为当前会话。返回 null 表示成功。
+     *
+     * 配对码是三行纯文本：
+     *   1) Agent ID  = Hermes profile 名，也是路由段 /p/<Agent ID>
+     *   2) 地址行    = `<内网地址>|<外网地址>`（**两个地址用 | 分隔**，外网可为空）
+     *   3) Key       = 该 profile 的 API_SERVER_KEY
+     *
+     * 两个地址**至少有一个能用**即可完成配对：内网优先，连不到用外网。
+     *
+     * overwrite = true 且这个 Agent ID 已注册 → 只覆盖地址/密钥/名称/自我介绍，
+     * 本地 id、别名、说明和历史会话都保留（UI 先弹"是否覆盖"再带这个参数过来）。
+     */
+    suspend fun pair(raw: String, overwrite: Boolean = false): String? {
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.size != 3) return t("scan.badQr", lang)
+        val agentId = lines[0]
+        val addrLine = lines[1]
+        val key = lines[2]
+        if (agentId.isEmpty() || addrLine.isEmpty() || key.isEmpty()) return t("scan.badSchema", lang)
+
+        // 地址行 = "内网|外网"；兼容老码（只有一个地址）→ 当内网
+        val parts = addrLine.split("|").map { it.trim() }
+        val lanRaw = parts.getOrElse(0) { "" }
+        val wanRaw = parts.getOrElse(1) { "" }
+        if (lanRaw.isEmpty() && wanRaw.isEmpty()) return t("scan.badSchema", lang)
+
+        // scheme 缺省补 http://；路由段用 Agent ID
+        fun baseOf(addr: String) =
+            (if (addr.contains("://")) addr else "http://$addr").trimEnd('/') + "/p/$agentId"
+
+        val lanBase = lanRaw.takeIf { it.isNotBlank() }?.let { baseOf(it) } ?: ""
+        val wanBase = wanRaw.takeIf { it.isNotBlank() }?.let { baseOf(it) } ?: ""
+
+        // 这个 Agent ID 已经注册过 → 没经确认就不动（UI 会先弹"是否覆盖"）
+        val old = existingAgent(raw)
+        if (old != null && !overwrite) return t("scan.exists.title", lang)
+
+        scan = false
+        busyText = t("scan.probing", lang)
+        return try {
+            // 探活：内网优先，通就用内网；不通看外网。两个都不通才失败。
+            val base = Net.pickBase(Net.Endpoints(lanBase, wanBase))
+            if (base.isEmpty()) return t("scan.healthFail", lang)
+            val models = try {
+                Net.models(base, key)
+            } catch (e: ApiException) {
+                return t("scan.badKey", lang)
+            }
+            val model = models.firstOrNull() ?: return t("scan.badKey", lang)
+            val intro = try {
+                Net.chat(base, key, model, null, t("scan.prompt", lang)).text.trim()
+            } catch (e: Throwable) {
+                return t("scan.introFail", lang)
+            }
+            if (intro.isEmpty()) return t("scan.introEmpty", lang)
+
+            // 两个地址都存下来：默认内网优先，外网兜底
+            // 已注册过（old != null）→ 沿用本地 id：会话/消息/别名/说明都不丢，只刷新配对码带来的信息
+            val agent = Agent(
+                id = old?.id ?: newId(), name = model, base = base, key = key, intro = intro,
+                baseLan = lanBase, baseWan = wanBase,
+                alias = old?.alias ?: "", note = old?.note ?: "",
+            )
+            db.saveAgent(agent)
+            if (old == null) {
+                val sid = newId()
+                db.createSession(sid, agent.id)
+                db.addMessage(sid, "user", t("scan.prompt", lang))
+                db.addMessage(sid, "assistant", intro)
+                load()
+                messageOf(sid)
+            } else {
+                // 覆盖后这个 agent 又成了唯一激活项 → 重新握手，让眼镜拿到新的显示名
+                load()
+                syncAgentToGlasses()
+            }
+            page = Page.Chat
+            null
+        } catch (e: Throwable) {
+            t("scan.netErr", lang) + " " + tf(e.message ?: "", lang)
+        } finally {
+            busyText = null
+        }
+    }
+
+    private fun newId(): String {
+        val now = System.currentTimeMillis()
+        return "snd-" + now.toString(36) + "-" + (1000 + (now % 8999))
+    }
+}
+
+@Composable
+fun App(state: AppState) {
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    // 扫到已注册的 agent 时待确认覆盖的事项：(配对码原文, 显示名)；null = 没弹框
+    var overwriteFor by remember { mutableStateOf<Pair<String, String>?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize().background(p.bg)) {
+        val uVal = maxWidth.value / 390f
+        CompositionLocalProvider(LocalU provides uVal) {
+            val statusPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    NavBar(state, statusPad)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        when (state.page) {
+                            Page.Chat -> ChatPage(state, scope)
+                            Page.Agent -> AgentPage(state)
+                            Page.Settings -> SettingsPage(state, scope)
+                        }
+                    }
+                }
+                // 声明顺序 = 绘制顺序：遮罩在 nav 之上、tab 条之下
+                if (state.listening) VoiceOverlay(state)
+                TabBar(state, scope, navPad, Modifier.align(Alignment.BottomCenter))
+                // 待确认对话框画在 tab 条之上：遮罩盖住一切，只留对话框可点
+                if (state.confirming) ConfirmDialog(state, scope)
+                SessionDrawer(state, statusPad)
+                if (state.scan) {
+                    ScanOverlay(state) { text ->
+                        // 已注册过同一个 Agent ID → 先问要不要覆盖配对码里的信息
+                        val dup = state.existingAgent(text)
+                        if (dup != null) overwriteFor = text to dup.label
+                        else scope.launch { state.toast = state.pair(text) }
+                    }
+                }
+                overwriteFor?.let { (raw, label) ->
+                    ConfirmDialogBox(
+                        title = t("scan.exists.title", state.lang),
+                        body = String.format(t("scan.exists.body", state.lang), label),
+                        confirmText = t("scan.exists.overwrite", state.lang),
+                        lang = state.lang,
+                        onDismiss = {
+                            // 不放覆盖 = 放弃这次扫码（扫码页的 fired 已置位，留着也不会再识别）
+                            overwriteFor = null
+                            state.scan = false
+                        },
+                        onConfirm = {
+                            overwriteFor = null
+                            scope.launch { state.toast = state.pair(raw, overwrite = true) }
+                        },
+                    )
+                }
+                state.busyText?.let { BusyPanel(it) }
+                state.toast?.let { Toast(it, state, navPad) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavBar(state: AppState, statusPad: Dp) {
+    val p = LocalPalette.current
+    val title = when (state.page) {
+        Page.Chat -> t("nav.chat", state.lang)
+        Page.Agent -> t("nav.agent", state.lang)
+        Page.Settings -> t("nav.setting", state.lang)
+    }
+    Column(
+        Modifier.fillMaxWidth().height(statusPad + 70.u()).background(p.navBg).padding(top = statusPad),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(70.u()).padding(horizontal = 30.u()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = p.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(10.u()))
+                // 品牌短杠在标题「下方」（原型的 h1::after），放上面会像一条卡的假滚动条
+                Box(Modifier.width(22.u()).height(3.u()).clip(RoundedCornerShape(2.u())).background(p.accent))
+            }
+            when {
+                state.page == Page.Chat && state.active != null -> NavButton(Ic.sessions, t("nav.sessions", state.lang)) {
+                    state.drawer = true
+                }
+                state.page == Page.Agent -> NavButton(Ic.scan, t("nav.scan", state.lang)) {
+                    state.scan = true
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Box(
+        Modifier.size(44.u()).clip(RoundedCornerShape(8.u())).background(p.accent).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = label, tint = p.onAccent, modifier = Modifier.size(20.u()))
+    }
+}
+
+@Composable
+private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    val ctx = LocalContext.current
+    val recorder = remember { WavRecorder() }
+    val asr = remember { AsrRunner(ctx) }
+    val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) state.toast = t("voice.noMic", state.lang)
+    }
+    fun hasMic() = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+
+    val ring = rememberInfiniteTransition(label = "ring")
+    val scale by ring.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Reverse),
+        label = "scale",
+    )
+    val alpha by ring.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 0.12f,
+        animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Reverse),
+        label = "alpha",
+    )
+
+    Box(modifier.fillMaxWidth().padding(bottom = 30.u() + navPad).height(60.u())) {
+        Row(
+            Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.u()).height(40.u())
+                .shadow(3.u(), RoundedCornerShape(10.u()))
+                .clip(RoundedCornerShape(10.u())).background(p.surface)
+                .padding(horizontal = 22.u()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TabIcon(Ic.agent, t("tab.agent", state.lang), state.page == Page.Agent) { state.page = Page.Agent }
+            Spacer(Modifier.weight(1f))
+            TabIcon(Ic.sliders, t("tab.setting", state.lang), state.page == Page.Settings) {
+                state.page = Page.Settings
+            }
+        }
+
+        Box(Modifier.align(Alignment.Center).size(60.u()), contentAlignment = Alignment.Center) {
+            if (state.listening) {
+                Box(
+                    Modifier.size(52.u()).graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        this.alpha = alpha
+                    }.border(2.u(), p.accent, CircleShape),
+                )
+            }
+            Box(
+                Modifier.size(60.u()).clip(CircleShape)
+                    // 按钮反馈：上滑变绿（确认）、下滑变红（取消）、否则常态
+                    .background(
+                        when (state.dragMode) {
+                            VoiceDrag.Up -> p.accent2
+                            VoiceDrag.Down -> p.accent
+                            VoiceDrag.None -> if (state.page == Page.Chat) p.accentStrong else p.accent
+                        },
+                    )
+                    .graphicsLayer {
+                        // 上滑时略微放大，给「已进入确认模式」一个触觉级的视觉确认
+                        val s = if (state.dragMode == VoiceDrag.Up) 1.08f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .pointerInput(state.page, state.active, state.lang, state.confirming) {
+                        // 手势自己处理：detectTapGestures 拿不到拖动位移，分不出上滑/下滑。
+                        // 必须用 awaitEachGesture 循环手势：pointerInput 的块一旦返回，
+                        // Compose 就注销这个手势处理器 → 之后中心按钮永不再响应。
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var armed = false
+                            var moved = 0f          // 累计纵向位移（正 = 下滑，负 = 上滑）
+                            // 模型没下完 → 语音功能不可用（agent 功能门禁）
+                            val canListen = state.page == Page.Chat &&
+                                state.active != null &&
+                                state.modelReady &&
+                                !state.confirming   // 确认框打开时不接受新的录音
+                            val timer = scope.launch {
+                                delay(260)
+                                if (!canListen) return@launch
+                                if (!hasMic()) {
+                                    micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                                    return@launch
+                                }
+                                armed = true
+                                state.listening = true
+                                recorder.start()
+                            }
+                            var released = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: break
+                                if (change.changedToUpIgnoreConsumed()) {
+                                    released = true
+                                    break
+                                }
+                                moved += change.positionChange().y
+                                if (!armed) continue
+                                // 实时反馈：上滑提示「进入确认模式」，下滑提示「取消录音」（都等抬起才生效）
+                                val mode = when {
+                                    moved <= -DRAG_PX -> VoiceDrag.Up
+                                    moved >= DRAG_PX -> VoiceDrag.Down
+                                    else -> VoiceDrag.None
+                                }
+                                if (mode != state.dragMode) state.updateDragMode(mode)
+                            }
+                            timer.cancel()
+
+                            if (!armed) {
+                                // 没到长按阈值：算点击
+                                state.updateDragMode(VoiceDrag.None)
+                                if (released) state.page = Page.Chat
+                                return@awaitEachGesture
+                            }
+
+                            val mode = state.dragMode
+                            state.updateDragMode(VoiceDrag.None)
+                            state.listening = false
+                            val wav = recorder.stop()
+
+                            when (mode) {
+                                // 上滑抬起 → 打开确认框，ASR 在后台跑
+                                VoiceDrag.Up -> {
+                                    state.openConfirm()
+                                    if (wav != null) {
+                                        scope.launch {
+                                            val text = try {
+                                                asr.run(wav)
+                                            } catch (e: Throwable) {
+                                                null
+                                            }
+                                            state.confirmReady(text)
+                                        }
+                                    } else {
+                                        state.confirmReady(null)
+                                    }
+                                }
+                                // 下滑抬起 → 取消这次输入
+                                VoiceDrag.Down -> {
+                                    state.toast = t("voice.canceled", state.lang)
+                                }
+                                // 没拖动 → 照旧自动发送
+                                VoiceDrag.None -> {
+                                    if (wav != null) {
+                                        scope.launch {
+                                            state.busyText = t("voice.transcribing", state.lang)
+                                            val text = try {
+                                                asr.run(wav)
+                                            } catch (e: Throwable) {
+                                                null
+                                            }
+                                            state.busyText = null
+                                            if (text.isNullOrBlank()) {
+                                                state.toast = t("voice.asrFail", state.lang)
+                                            } else {
+                                                state.send(text)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Ic.chat, contentDescription = t("tab.chat", state.lang), tint = p.onAccent,
+                    modifier = Modifier.size(24.u()))
+            }
+        }
+    }
+}
+
+/** 纵向拖动超过这个距离（px）→ 上滑=待确认 / 下滑=取消。 */
+private const val DRAG_PX = 60f
+
+/** 内网探活结果的复用时长：10 分钟内再发消息不重复探。 */
+private const val PROBE_TTL_MS = 10 * 60_000L
+
+@Composable
+private fun TabIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Box(Modifier.size(40.u()).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = label, tint = if (active) p.accentText else p.muted,
+            modifier = Modifier.size(20.u()))
+    }
+}
+
+@Composable
+private fun VoiceOverlay(state: AppState) {
+    val p = LocalPalette.current
+    val dark = LocalDark.current
+    val wave = rememberInfiniteTransition(label = "wave")
+    Box(
+        Modifier.fillMaxSize()
+            .background(if (dark) Color.Black.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.9f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // 顶部手势提示条
+            GestureHint(state)
+            Spacer(Modifier.height(28.u()))
+            Row(
+                Modifier.height(64.u()),
+                horizontalArrangement = Arrangement.spacedBy(6.u()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(6) { i ->
+                    val h by wave.animateFloat(
+                        initialValue = 12f,
+                        targetValue = 60f,
+                        animationSpec = infiniteRepeatable(
+                            tween(1000, delayMillis = (i % 3) * 120),
+                            RepeatMode.Reverse,
+                        ),
+                        label = "h$i",
+                    )
+                    Box(
+                        Modifier.width(5.u()).height((h * LocalU.current).dp)
+                            .clip(RoundedCornerShape(3.u())).background(p.accent),
+                    )
+                }
+            }
+            Spacer(Modifier.height(22.u()))
+            // 录音态文案：随拖动方向变（正常聆听 / 进入确认模式 / 取消录音）
+            val label = when (state.dragMode) {
+                VoiceDrag.Up -> t("voice.dragConfirm", state.lang)
+                VoiceDrag.Down -> t("voice.dragCancel", state.lang)
+                VoiceDrag.None -> t("voice.listening", state.lang)
+            }
+            Text(
+                label,
+                color = when (state.dragMode) {
+                    VoiceDrag.Up -> p.accent2
+                    VoiceDrag.Down -> p.accent
+                    VoiceDrag.None -> p.text
+                },
+                fontSize = 15.sp,
+                fontWeight = if (state.dragMode == VoiceDrag.None) FontWeight.Normal else FontWeight.Medium,
+            )
+        }
+    }
+}
+
+/** 录音时顶部的「上滑确认 · 下滑取消」提示条。 */
+@Composable
+private fun GestureHint(state: AppState) {
+    val p = LocalPalette.current
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(20.u()))
+            .background(p.control.copy(alpha = 0.9f))
+            .padding(horizontal = 16.u(), vertical = 8.u()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.u()),
+    ) {
+        Icon(
+            if (state.dragMode == VoiceDrag.Down) Ic.arrowDown else Ic.arrowUp,
+            contentDescription = null,
+            tint = when (state.dragMode) {
+                VoiceDrag.Up -> p.accent2
+                VoiceDrag.Down -> p.accent
+                VoiceDrag.None -> p.muted
+            },
+            modifier = Modifier.size(14.u()),
+        )
+        Text(t("voice.hint", state.lang), color = p.muted, fontSize = 12.sp)
+    }
+}
+
+/**
+ * 待确认对话框：屏幕居中显示 ASR 文本，下方两个 60px 直径按钮（叉=取消，勾=发送）。
+ * 遮罩保留，呼吸动画与波形已关闭。
+ */
+@Composable
+private fun ConfirmDialog(state: AppState, scope: CoroutineScope) {
+    val p = LocalPalette.current
+    val dark = LocalDark.current
+    val text = state.confirmText
+    Box(
+        Modifier.fillMaxSize()
+            .background(if (dark) Color.Black.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.9f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 40.u()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                t("voice.confirmTitle", state.lang),
+                color = p.muted,
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(12.u()))
+            // 文本框
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.u()))
+                    .background(p.surface)
+                    .padding(20.u()),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (text == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            color = p.accent,
+                            strokeWidth = 2.u(),
+                            modifier = Modifier.size(16.u()),
+                        )
+                        Spacer(Modifier.width(10.u()))
+                        Text(t("voice.parsing", state.lang), color = p.muted, fontSize = 14.sp)
+                    }
+                } else {
+                    Text(text, color = p.text, fontSize = 16.sp, lineHeight = 24.sp)
+                }
+            }
+            Spacer(Modifier.height(28.u()))
+            // 叉 / 勾 两个 60px 直径按钮
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(40.u()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircleAction(
+                    icon = Ic.close,
+                    tint = p.muted,
+                    bg = p.control,
+                    enabled = text != null,
+                ) {
+                    state.closeConfirm()
+                }
+                CircleAction(
+                    icon = Ic.check,
+                    tint = p.onAccent,
+                    bg = p.accent,
+                    enabled = text != null,
+                ) {
+                    val content = state.confirmText
+                    state.closeConfirm()
+                    if (content != null) scope.launch { state.send(content) }
+                }
+            }
+        }
+    }
+}
+
+/** 确认框里的圆形按钮，直径 60px。 */
+@Composable
+private fun CircleAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    bg: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Box(
+        Modifier
+            .size(60.u())
+            .clip(CircleShape)
+            .background(if (enabled) bg else bg.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (enabled) tint else tint.copy(alpha = 0.4f),
+            modifier = Modifier.size(26.u()),
+        )
+    }
+}
+
+@Composable
+private fun SessionDrawer(state: AppState, statusPad: Dp) {
+    val p = LocalPalette.current
+    val w: Dp = (LocalU.current * 332f).dp      // 85% × 390
+    Box(Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = state.drawer,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(160)),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable { state.drawer = false })
+        }
+        AnimatedVisibility(
+            visible = state.drawer,
+            enter = slideInHorizontally(tween(260), initialOffsetX = { it }),
+            exit = slideOutHorizontally(tween(200), targetOffsetX = { it }),
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) {
+            Column(
+                Modifier.width(w).fillMaxHeight().background(p.bg)
+                    .padding(top = statusPad + 24.u(), start = 20.u(), end = 20.u(), bottom = 24.u()),
+            ) {
+            Box(
+                Modifier.fillMaxWidth().height(44.u()).clip(RoundedCornerShape(8.u()))
+                    .background(p.accent).clickable { state.newSession() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(t("chat.newSession", state.lang), color = p.onAccent, fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.height(12.u()))
+            if (state.sessions.isEmpty()) {
+                Text(t("chat.sessionsEmpty", state.lang), color = p.muted, fontSize = 13.sp)
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.u()),
+                ) {
+                    state.sessions.forEach { s ->
+                        SessionCard(s, s.id == state.sessionId) { state.pick(s.id) }
+                    }
+                }
+            }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionCard(s: Session, active: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Column(
+        Modifier.fillMaxWidth()
+            .then(if (active) Modifier.border(1.u(), p.accent, RoundedCornerShape(12.u())) else Modifier)
+            .clip(RoundedCornerShape(12.u())).background(p.control)
+            .clickable(onClick = onClick).padding(12.u()),
+    ) {
+        Text(s.id, color = p.muted, fontSize = 11.sp, maxLines = 1)
+        Spacer(Modifier.height(4.u()))
+        Text(s.preview.ifBlank { "—" }, color = p.text, fontSize = 13.sp, maxLines = 2)
+        Spacer(Modifier.height(6.u()))
+        Text(fmtFull(s.updatedAt), color = p.muted, fontSize = 10.5.sp)
+    }
+}
+
+@Composable
+private fun BusyPanel(text: String) {
+    val p = LocalPalette.current
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.clip(RoundedCornerShape(12.u())).background(p.surface).padding(20.u()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(color = p.accent, strokeWidth = 2.u(), modifier = Modifier.size(18.u()))
+            Spacer(Modifier.width(12.u()))
+            Text(text, color = p.text, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+private fun Toast(text: String, state: AppState, navPad: Dp) {
+    val p = LocalPalette.current
+    LaunchedEffect(text) {
+        delay(3200)
+        if (state.toast == text) state.toast = null
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Text(
+            text,
+            color = p.text,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(bottom = 120.u() + navPad)
+                .clip(RoundedCornerShape(8.u())).background(p.control).padding(horizontal = 14.u(), vertical = 10.u()),
+        )
+    }
+}
+
+/**
+ * 本地 Paraformer 只加载一次，模型加载放 IO 线程。
+ *
+ * 模型不再在 assets 里（首次启动下载到 filesDir/paraformer/）→ **模型没下完时
+ * `run()` 抛 Asr.ModelNotReady**，上层据此提示"模型还在下载"。
+ */
+class AsrRunner(private val ctx: Context) {
+    private var asr: Asr? = null
+
+    suspend fun run(wav: ByteArray): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val a = asr ?: Asr(ctx.applicationContext).also { asr = it }
+        a.decode(wav)
+    }
+}

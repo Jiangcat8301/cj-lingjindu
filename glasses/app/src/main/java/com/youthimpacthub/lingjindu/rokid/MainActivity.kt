@@ -1,0 +1,408 @@
+package com.youthimpacthub.lingjindu.rokid
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * 眼镜端入口。
+ *
+ * 交互（4 个手势）：
+ *  - home 单击：开始录音（未连手机 / 没有激活 agent → 只提示不录）
+ *  - 录音中单击：停录并发送给手机
+ *  - home 双击：退出 App；chat 双击：回 home
+ *  - home 前滑：进 settings；后滑：打开 chat（看对话）
+ *  - settings：前滑 = 选项向上，后滑 = 选项向下，单击 = 确认，双击 = 返回上层
+ *  - chat 前滑：往更早翻（到头再要一页）／后滑：往更新翻
+ */
+class MainActivity : ComponentActivity() {
+
+    private var linkState by mutableStateOf(Link.State())
+    private var page by mutableStateOf("home")          // home | chat | settings
+    /** settings 的子页："" = 主列表；"agent" / "autoStop" / "unpair" / "sessions" / "pair" */
+    private var settingsSub by mutableStateOf("")           // "" | "agent" | "autoStop" | "unpair" | "sessions" | "pair"
+    /** settings 当前选中项下标 */
+    private var settingsSel by mutableStateOf(0)
+    /**
+     * 已配对手机 = 本地有 token **且** 这份 token 已被手机确认过（握过手）。
+     *
+     * 死锁场景（两端 token 不一致，每次握手被拒）本地也有 token，
+     * 但从没握过手 → 走"选择蓝牙设备配对"分支，用户能自救。
+     */
+    private var paired by mutableStateOf(false)
+    /** 眼镜端已配对的蓝牙设备（名字 → MAC），"选择蓝牙设备配对"子页用 */
+    private var btDevices by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    /** 手机上已注册的智能体：id → 名字 */
+    private var agents by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    /** 手机端的会话摘要（设置页"选择会话"用） */
+    private var sessions by mutableStateOf<List<Proto.SessionBrief>>(emptyList())
+    /** 当前会话 id（空 = 新会话） */
+    private var curSession by mutableStateOf("")
+    /** 自动停录（默认开） */
+    private var autoStop by mutableStateOf(true)
+    /** chat 页消息（带 id，用于向手机要更早的一页） */
+    private var lines by mutableStateOf<List<ChatMsg>>(emptyList())
+    private var notice by mutableStateOf("")
+    private var waiting by mutableStateOf(false)        // 等手机/LLM 回复 → 标题右侧转圈
+    private var hasEarlier by mutableStateOf(false)     // 还有更早的历史可要
+    private var historyReplace = false                  // 这次要的是"最新一页"（替换）而不是"更早一页"（前插）
+    private var discard = false                         // 双击取消：丢掉这一段的录音结果
+    private var entryPage = "home"                      // 这次录音从哪一页发起（取消时回这里）
+    private var askedFirstPage = false                   // 已经向手机要过首页了吗
+    private var prependCount by mutableStateOf(0)        // 最近一次往前插了几条（保持滚动位置）
+
+    /** 滚动命令：序号 + 方向（true = 往更早）。chat 页用它驱动 LazyColumn。 */
+    private var scrollCmd by mutableStateOf(0)
+    private var scrollEarlier by mutableStateOf(true)
+    /** chat 页消息区是否停在底部（false = 已上滚）→ 双击先回底部 */
+    private var chatAtBottom by mutableStateOf(true)
+    /** 回到底部的命令序号（双击时 +1） */
+    private var scrollToBottomCmd by mutableStateOf(0)
+
+    private lateinit var link: Link
+    private lateinit var recorder: Recorder
+    private lateinit var temple: Temple
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        // 已授权的不要再 request，否则 Rokid 的 AiGrantPermissionsActivity 会顶在最前面挡住 App
+        val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+
+        lines = History.load(this)          // 上次的对话，home 的「问」靠它
+        autoStop = Prefs.autoStop(this)
+        // 有 token 且上次握过手 = 已配对；否则视为需要重新配对
+        paired = Pairing.paired(this) && Pairing.handshaked(this)
+
+        link = Link(
+            ctx = applicationContext,
+            onState = { st ->
+                linkState = st
+                if (st.connected && st.agentName.isNotBlank()) notice = ""   // 恢复连接后清掉旧提示
+                // 握手成功 = 这次配对被手机认了（记下来）；断开不清（已配对状态仍成立）
+                if (st.connected) {
+                    paired = true
+                    Pairing.markHandshaked(this)
+                }
+                // 连上手机 → 要最新一页（默认 20 条）作为 chat 窗口
+                if (st.connected && !askedFirstPage) {
+                    askedFirstPage = true
+                    historyReplace = true
+                    link.requestHistory(0L)
+                }
+            },
+            onText = { t, mine, id, ts ->
+                // agent 的回复（mine=false）才结束等待；指令回显只是"手机收到了"
+                prependCount = 0        // 新消息追加在尾部，不用再补位置偏移
+                if (lines.none { it.id == id && id > 0 }) lines = lines + ChatMsg(id, t, mine, ts)
+                History.save(this, lines)          // 持久化：重启后 home 的「问」还在
+                page = "chat"; notice = ""
+                if (!mine) waiting = false
+            },
+            onHistory = { items, more ->
+                val fresh = items.map { ChatMsg(it.id, it.text, it.mine, it.ts) }
+                if (historyReplace) {
+                    // 首次向手机要最新一页 → 直接作为窗口（本地缓存是兜底，手机才是真源）
+                    historyReplace = false
+                    lines = fresh
+                    prependCount = 0
+                } else {
+                    // 更早的一页：插到最前面，去掉与已有重复的 id
+                    val have = lines.map { it.id }.toSet()
+                    val added = fresh.filter { it.id !in have }
+                    prependCount = added.size
+                    lines = added + lines
+                }
+                History.save(this, lines)
+                hasEarlier = more
+                waiting = false
+            },
+            onAgents = { list ->
+                agents = list
+                if (list.isEmpty()) notice = "手机上没有已注册的智能体"
+            },
+            onSessions = { list, current ->
+                sessions = list
+                curSession = current
+            },
+        )
+        recorder = Recorder(
+            context = this,
+            onState = { notice = it },
+            onDone = { wav ->
+                when {
+                    discard -> { discard = false; notice = "已取消" }
+                    wav == null -> notice = "没听到语音，再单击一次"
+                    else -> {
+                        val id = link.sendWav(wav)
+                        if (id < 0) {
+                            notice = "手机未连接，没发出去"
+                        } else {
+                            page = "chat"
+                            notice = "已发送，等待识别…"
+                            waiting = true
+                        }
+                    }
+                }
+            },
+            // 每次开录时读一次：设置页改了自动停录，下一次录音就生效
+            autoStop = { this.autoStop },
+        )
+        temple = Temple(
+            this,
+            onTap = ::onTap,
+            onDoubleTap = ::onDoubleTap,
+            onSwipe = ::onSwipe,
+        )
+        temple.register()
+        link.start()
+
+        setContent {
+            when (page) {
+                "chat" -> ChatScreen(
+                    lines = lines,
+                    agentName = linkState.agentName,
+                    notice = notice,
+                    waiting = waiting,
+                    scrollCmd = scrollCmd,
+                    scrollEarlier = scrollEarlier,
+                    onScrollDone = { atTop ->
+                        // 往更早翻到头了 → 再要一页
+                        if (atTop) loadEarlier()
+                    },
+                    prependCount = prependCount,
+                    onAtBottomChange = { chatAtBottom = it },
+                    scrollToBottomCmd = scrollToBottomCmd,
+                )
+                "settings" -> SettingsScreen(
+                    SettingsUiState(
+                        phoneVersion = linkState.phoneVersion,
+                        agentName = linkState.agentName,
+                        agents = agents,
+                        autoStop = autoStop,
+                        sub = settingsSub,
+                        sel = settingsSel,
+                        notice = notice,
+                        sessions = sessions,
+                        curSession = curSession,
+                        paired = paired,
+                        btDevices = btDevices,
+                    ),
+                )
+                else -> {
+                    // 「最后对话」取真实历史：问 = 我最后说的，答 = agent 最后说的
+                    val lastMine = lines.lastOrNull { it.mine }?.text ?: ""
+                    val lastAgent = lines.lastOrNull { !it.mine }?.text ?: "还没有对话"
+                    HomeScreen(
+                        HomeUiState(
+                            phoneConnected = linkState.connected,
+                            glassesVersion = BuildConfig.VERSION_NAME,
+                            phoneVersion = linkState.phoneVersion,
+                            agentName = linkState.agentName,
+                            lastAnswer = lastAgent,
+                            lastQuestion = lastMine,
+                            lastAt = "刚刚",
+                            notice = notice,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** 往更早翻一页：向手机要"我手上最早那条之前"的 20 条。 */
+    private fun loadEarlier() {
+        if (!hasEarlier) return
+        val before = lines.firstOrNull { it.id > 0 }?.id ?: return
+        historyReplace = false
+        if (!link.requestHistory(before)) notice = "取历史失败"
+    }
+
+    private fun onTap() {
+        when (page) {
+            "settings" -> settingsTap()
+            else -> {
+                if (recorder.recording) {          // 录音中单击 = 停录并发送
+                    recorder.stop()
+                    return
+                }
+                if (!linkState.connected || linkState.agentName.isBlank()) {
+                    notice = "需连接手机并激活智能体"
+                    return
+                }
+                notice = "正在听…"
+                entryPage = page
+                recorder.start()
+            }
+        }
+    }
+
+    /** 设置页的行数（滑动选择的范围）。unpair 是确认框，没有可选项。 */
+    private fun settingsRows(): Int = when (settingsSub) {
+        "" -> 5
+        "agent" -> agents.size
+        "autoStop" -> 2
+        "sessions" -> sessions.size
+        "pair" -> btDevices.size
+        else -> 0
+    }
+
+    /** 设置页单击 = 确认：主列表进入选中项；子页确认选项并返回上层。 */
+    private fun settingsTap() {
+        when (settingsSub) {
+            "" -> when (settingsSel) {
+                0 -> {                                     // 开始新会话
+                    if (!link.setSession("")) { notice = "手机未连接"; return }
+                    curSession = ""
+                    lines = emptyList()                     // 清空 chat 页
+                    History.save(this, lines)
+                    prependCount = 0
+                    historyReplace = true
+                    page = "chat"
+                    notice = "已开始新会话"
+                }
+                1 -> {                                     // 选择会话
+                    settingsSub = "sessions"
+                    settingsSel = 0
+                    if (!link.requestSessions()) notice = "手机未连接"
+                }
+                2 -> {
+                    settingsSub = "agent"; settingsSel = 0
+                    if (!link.requestAgents()) notice = "手机未连接"
+                }
+                3 -> {
+                    settingsSub = "autoStop"
+                    settingsSel = if (autoStop) 0 else 1
+                }
+                else -> {
+                    // 第 5 项按配对状态切换：已配对 → 清除配对；未配对 → 选设备主动配对
+                    if (paired) {
+                        settingsSub = "unpair"
+                    } else {
+                        settingsSub = "pair"; settingsSel = 0
+                        btDevices = link.bondedDevices()
+                        if (btDevices.isEmpty()) notice = "没有已配对的蓝牙设备"
+                    }
+                }
+            }
+            "pair" -> {                                    // 选一台蓝牙设备 → 眼镜端主动发起配对
+                val pick = btDevices.getOrNull(settingsSel)
+                if (pick == null) { settingsBack(); return }
+                val (name, addr) = pick
+                notice = "正在配对 $name…"
+                link.pairInvite(addr) { ok, msg ->
+                    runOnUiThread {
+                        notice = msg
+                        if (ok) {
+                            paired = true
+                            settingsSub = ""
+                            settingsSel = 0
+                        }
+                    }
+                }
+            }
+            "sessions" -> {                                // 选中会话 → 切过去并回 chat
+                val pick = sessions.getOrNull(settingsSel)
+                if (pick == null) { settingsBack(); return }
+                if (!link.setSession(pick.id)) { notice = "手机未连接"; return }
+                curSession = pick.id
+                lines = emptyList()                       // 换成新会话的窗口
+                History.save(this, lines)
+                prependCount = 0
+                historyReplace = true                      // 下一帧历史 = 替换窗口
+                link.requestHistory(0L)
+                page = "chat"
+                settingsSub = ""
+                settingsSel = 0
+                notice = "已切换会话"
+            }
+            "agent" -> {
+                val pick = agents.getOrNull(settingsSel)
+                if (pick != null) {
+                    notice = if (link.setAgent(pick.first)) "已切换到 ${pick.second}" else "手机未连接"
+                }
+                settingsBack()
+            }
+            "autoStop" -> {
+                autoStop = settingsSel == 0
+                Prefs.setAutoStop(this, autoStop)
+                notice = if (autoStop) "自动停录：开（2 秒无语音即停）" else "自动停录：关（手动停）"
+                settingsBack()
+            }
+            else -> {                              // 清除配对：确认框单击 = 确认
+                link.unpair()
+                Pairing.clear(this)
+                paired = false
+                notice = "已取消与手机的配对"
+                settingsBack()
+            }
+        }
+    }
+
+    /** 从设置子页退到主列表。 */
+    private fun settingsBack() {
+        settingsSub = ""
+        settingsSel = 0
+    }
+
+    private fun onDoubleTap() {
+        if (recorder.recording) {          // 取消这一段：停录 + 丢弃结果
+            discard = true
+            recorder.stop()
+            notice = "已取消"
+            page = entryPage
+            return
+        }
+        when (page) {
+            // chat 双击：已上滚 → 先滚回最后一条；在底部 → 回 home
+            "chat" -> {
+                if (!chatAtBottom) scrollToBottomCmd++ else page = "home"
+            }
+            // settings 双击 = 返回上层：子页回主列表，主列表回 home
+            "settings" -> if (settingsSub.isEmpty()) page = "home" else settingsBack()
+            else -> finish()                 // home 双击 → 退出 App
+        }
+    }
+
+    private fun onSwipe(forward: Boolean) {
+        if (recorder.recording) return       // 录音中滑动不切页/不乱跳
+        when (page) {
+            // chat：前滑 = 往更早翻，后滑 = 往更新翻
+            "chat" -> {
+                scrollEarlier = forward
+                scrollCmd++
+            }
+            // 设置页：前滑 = 选项向上，后滑 = 选项向下
+            "settings" -> {
+                val n = settingsRows()
+                if (n > 0) settingsSel = (settingsSel + if (forward) -1 else 1).coerceIn(0, n - 1)
+            }
+            // home：idle 状态前滑进设置，后滑看对话
+            "home" -> page = if (forward) {
+                settingsSub = ""; settingsSel = 0
+                "settings"
+            } else {
+                "chat"
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        temple.unregister()
+        link.stop()
+        super.onDestroy()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        if (temple.dispatch(event)) true else super.dispatchKeyEvent(event)
+}

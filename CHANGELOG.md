@@ -1,0 +1,113 @@
+# Changelog
+
+本文件记录灵津渡（cj-lingjindu）这个项目本身的所有值得注意的变更。
+
+格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+本项目目前只有一个公开版本 **v0.1.0**（两端 App 的 `versionName` 统一为 `0.1.0`）。
+v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
+
+## [v0.1.0] — 2026-12-14
+
+首个可用版本。眼镜端与手机端双原生 App 全部跑通，从「对着眼镜说话」到「agent 回话上屏」闭环成立。
+
+### Added — 眼镜端原生 App（`glasses/`，包名 `com.youthimpacthub.lingjindu.rokid`）
+
+- Kotlin + Compose 实现，**不依赖 Rokid SDK、不依赖 AIUI、不依赖 GMS**，侧载 APK 即可运行。
+- 三个逻辑页：home / chat / settings。home 固定显示灵津渡标题、手机连接状态、当前 agent 与最后一段对话、
+  底部常驻手势说明区；chat 页我说的右对齐、agent 说的左对齐，最新 7 条；settings 5 项
+  （开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 配对项）。
+- 8 通道 `AudioRecord`（16kHz / `ChannelMask 0x6000FC`）实录，**本地 VAD** 三个坑全部规避：
+  ① 阈值不写死，前 200ms 量噪底后取 `噪底 + 12dB`；② 连续有声 ≥200ms 才算开口，开口前不计静音时长；
+  ③ 开口后才启动 2s 静音倒计时，咳嗽/关门声不会被当成「说完了」。
+- 镜腿手势层（`Temple.kt`）：单击（起录 / 停录）、双击（返回 / 退出）、前滑 / 后滑（翻页 / 选项）。
+  单击脉冲只认 `KeyEvent code=83`，滑动按**方向归类配对**（DOWN/RIGHT=前，UP/LEFT=后），
+  一次物理滑动吐的是对角线一对方向键。
+- 拦掉 Rokid 默认 AI 助手：`ACTION_AI_START` 是有序广播，实测 `abortBroadcast()` 拦得住，
+  系统侧 `openAiAssistant` 零日志。
+- 与手机端的 App 层握手（proto v3）：眼镜作 RFCOMM **server** 监听自定义 UUID，
+  首次连接时由眼镜生成随机 token 随 HELLO_ACK 下发，两端各存一份，之后每次连接校验，不符即断开。
+- 独立的**配对邀请通道**（`UUID_PAIR`，方向与数据通道相反：眼镜 client → 手机 server），
+  只用来交换一次配对凭证；用于眼镜重装 APK / 丢 `pairing.xml` 后自救，不用开 adb。
+- 对话本地缓存（`History.kt`，SharedPreferences）+ 向手机按 20 条一页拉更早历史，
+  翻页游标用 message 表自增 id。
+
+### Added — 手机端原生 App（`phone/`，包名 `com.youthimpacthub.lingjindu.mobile`）
+
+- Kotlin + Compose 实现，Android 11+（minSdk 30），中英双语（`I18n.kt` 两套 key 同步维护）。
+- 三个页签：对话 / 智能体 / 设置。首用态没有 agent 时，正中一个「添加智能体」按钮直接进扫码。
+- **本地 ASR**：sherpa-onnx + Paraformer（中英粤三语，int8）。
+  **模型不再捆在 APK 里** —— 首次启动从 ModelScope（优先）/ HuggingFace（兜底）下载到应用私有目录，
+  支持断点续传（`.part` + HTTP Range），下载完成前语音功能禁用。APK 体积从 **304MB 降到 74MB**。
+- 中心圆钮手势：长按录音松手直发；**上滑抬起**进待确认对话框（可改再发）；**下滑抬起**取消这次输入。
+- 扫码绑定 agent：CameraX + ML Kit（bundled，不依赖 GMS），带手电筒与从相册选图；
+  四步走完 —— 探活 → 取模型名 → 让 agent 自我介绍 → 落库。
+- 扫到**已注册过的同一 Agent ID** 时先弹「是否覆盖」：覆盖只刷新地址/密钥/名称/自我介绍，
+  **别名、说明、历史会话与消息全部保留**（本地 id 是 `session.agent_id` 的外键，换 id 等于把历史孤立）。
+- SQLite（`lingjindu.db`，v2）：`agent` / `session` / `message` 三张表，存 agent 列表、会话与消息。
+- **双地址（内网 + 外网）**：`base_lan` / `base_wan` 两列，扫码得到的第 1 个地址是内网、第 2 个是外网；
+  发消息**内网优先、失败自动落外网**；选路探活只在发送时做一次、结果 10 分钟内复用（`PROBE_TTL_MS`），
+  **不做定时轮询** —— 轮询带来的反复重连会让眼镜屏上的 agent 名与「未连接」狂闪。
+- 眼镜设备管理：设置页下拉列 `getBondedDevices()`，手选 → HELLO 握手成功才落库；
+  支持取消配对；眼镜 App 重启后自动用上次存的设备重连。
+- agents 页长按卡片弹菜单（激活 / 设置 / 删除），菜单**贴在手指位置**（`positionInWindow` + `Popup`）。
+
+### Added — Hermes Agent 侧 skill（`hermes/skills/lingjindu/`）
+
+- 生成配对二维码：三行纯文本 payload —— `<Agent ID>` / `<内网地址>|<外网地址>` / `<API_SERVER_KEY>`。
+- 地址探测顺序固定：先探 agent 的 api server 设置得到内网地址，再检测本机是否通过 frp 桥接了外网；
+  两个地址**各做一次真实探活**，探不通的不写进 payload（一张带死地址的码会让手机多等一轮超时）。
+- 出码后必须**解图回验**（`verify-pair-qr.py`）：用 zxingcpp 解 PNG、按手机端解析口径复刻、
+  校验 base 以 `/p/<Agent ID>` 结尾；key 只报长度与 sha256 前 12 位指纹，**不报明文**。
+- 仓库里**不放任何明文密钥**：key 只从本机 dotenv 读，生成的 PNG 扫完即删。
+
+### Added — 文档
+
+- 本 README（重写）：按新架构与实际使用顺序（蓝牙配对 → 装 skill → 出码 → 手机扫码 → 眼镜装 APK →
+  开始用）组织，含三段链路说明、帧协议表、凭据规则、排障与已知限制。
+- 本 CHANGELOG（新建）。
+- 两端设计真源：`glasses/project-ai-md/Design.md`、`phone/project-ai-md/Design.md`。
+
+### Changed
+
+- 架构整体重建：原 CXR-S 单端工程（`github/cj-rokid-glasses/`，包名 `com.xiaokuku.glasses`）
+  废弃删除，改为双端原生工程（`github/cj-lingjindu/`），包名改为 `com.youthimpacthub.lingjindu.*`。
+- 眼镜端「当前智能体」显示名改为 **`别名 (id)`**（手机侧用 `Agent.label` 拼好再下发，
+  眼镜端零改动原样显示）；换 agent、改别名、扫码覆盖后手机都要重新握手刷新。
+- 眼镜端 chat 页消息宽度上限取消 90% 限制，改为满屏（100%）。
+- 眼镜端 chat 页双击改为两级语义：不在底部 → 先滚回最新；已在底部 → 回 home。
+- HTTP 读超时 120s → **300s**：agent 跑多轮工具时回包常超 2 分钟，120s 会误报 timeout；
+  屏上同时显示「发送中…」。
+- 两端 `versionName` 统一 `0.1.0`，`versionCode` 只增不减（眼镜 2 / 手机 1）。
+- App 图标改为工程根目录 `icon.png` 生成的 mipmap（不再用系统占位图）。
+
+### Fixed
+
+- 眼镜端 `onDestroy` 必须 `link.stop()` 关掉 RFCOMM server，否则 `finish()` 后同进程重开 App 时
+  新 server 抢不到 SDP 记录，屏上永远「未连接」而手机 connect 却能成功。
+- 手机端主动重连引入连接代次（`gen`）：被 interrupt 的旧 worker 报的 `InterruptedException` 不再当成真错误，
+  消除了「无限 2.5s 重连循环」。
+- 眼镜端 accept 循环改为常驻（`while(true){ accept(); Thread{handle(sock)}.start() }`）：
+  同步处理会把 accept 线程占死，症状是「socket 能建但没人读」。
+- 握手 ACK 必须先于任何业务帧写出：否则 client 读到的第一帧不是 ACK，握手必失败。
+- 滑动配对按方向归类判定，修正了「前滑/后滑完全无反应」的真机 bug。
+- 模型下载进度条分母统一按远端 `Content-Length` / `Content-Range` 算，
+  不再混入本地已有文件大小导致的「进度提前 100%」。
+- 手动跟随 302 重定向以保留 `Range` 头，否则断点续传失效（每次从头下）。
+
+### Known Issues
+
+- 眼镜端不联网，对外请求全部从手机走；眼镜与手机断链时只能显示本地缓存的对话。
+- 眼镜屏 480×640 单绿、无触控焦点、不能滚动，一屏约 7 行；长回复会被截断。
+- VAD 阈值依赖环境安静程度：眼镜若有 AGC，噪底会随环境漂，表现为「越吵越难停」；只在安静房间实测过。
+- 识别结果没有标点。
+- 眼镜上装过的应用卸不掉（Rokid 无卸载接口，只能恢复出厂）。
+- 手机/眼镜 App 与当前交互会话共用同一个 session id，api_server 对同一 session 串行处理 →
+  agent 单轮跑重活时后续请求会排队直到超时。已用「读超时 300s + 屏上发送中提示」缓解，
+  根治（独立 session / agent 侧先回占位）属产品决策。
+- 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
+  与同名 AIUI 版是两套实现，别混。
+
+[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.1.0...HEAD
+[v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0
