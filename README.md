@@ -22,10 +22,13 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 
 > 🚀 **[v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1) 已发布** — 2026-12-14。详见 [CHANGELOG](./CHANGELOG.md)。
 >
+> 本版重新发布过一次：**切换智能体后 home / chat 页的聊天记录会跟着切到当前 agent**（App 版本号不变，
+> `versionCode` 眼镜 4 / 手机 3）。
+>
 > | 产物 | 平台 | 大小 | SHA-256 | 下载 |
 > | --- | --- | --- | --- | --- |
-> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `3d780728e1b90e2b969a484387a72940e99f6641feb2f57f24471cf4f0500dfd` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-glasses-v0.1.1.apk) |
-> | 手机端 App | Android 11+ (arm64-v8a) | 65.3 MB | `6c2fb827f9ff2b49810a705030b04698267c4c29859ebe0c40b778a3b645040c` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-phone-v0.1.1.apk) |
+> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `a6363cd068032227636faa3f8c8137f56c3c5b3515cf3f10abb66ef54b8393b2` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-glasses-v0.1.1.apk) |
+> | 手机端 App | Android 11+ (arm64-v8a) | 65.3 MB | `2ad24262a138df5b4488452e0b6efef9aac3bf809c539431888705bfcfbeb3e9` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-phone-v0.1.1.apk) |
 >
 > 两个 APK 用**同一把签名密钥**（有效期 30 年），下载后直接安装即可，无需申请或配置任何签名；v0.1.0 仍在 [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0)。
 
