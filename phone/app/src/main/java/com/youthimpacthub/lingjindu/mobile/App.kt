@@ -583,6 +583,7 @@ class AppState(private val ctx: Context) {
         agents = db.agents()
         active = agents.firstOrNull { it.active }
         sessionId = null
+        newSessionPending = false       // 换 agent = 直接落到这个 agent 最近的会话（没有就是新会话）
         refreshSessions()
         // 换 agent 后要重新握手，否则眼镜还以为旧 agent 在位（agent 名是握手时带过去的）
         syncAgentToGlasses()

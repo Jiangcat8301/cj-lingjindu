@@ -7,11 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **v0.1.1** (both apps use `versionName` `0.1.1`; `versionCode` is 3 for the glasses app and 2 for the phone app).
+The current version is **v0.1.1** (both apps use `versionName` `0.1.1`; `versionCode` is 4 for the glasses app and 3 for the phone app).
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
 
 ## [v0.1.1] — 2026-12-14
+
+> This version was **re-published once**: the fix for "the chat history does not follow the agent you switch to"
+> was folded into v0.1.1 (the app version number is unchanged, `versionCode` glasses 3 → 4 / phone 2 → 3), and the
+> `v0.1.1` APK assets on GitHub now point at the new build.
 
 Two "connected, but awkward to use" fixes: the glasses app used to pin the screen on forever while in the foreground,
 and the phone app got reclaimed as soon as the screen went off, so the glasses could no longer reach it.
@@ -28,6 +32,19 @@ and the phone app got reclaimed as soon as the screen went off, so the glasses c
   timeout outright, so the lens never turned off even with the glasses off your head. It is now controlled by the
   setting above.
 
+### Fixed — Glasses app
+
+- **Switching agents left the home / chat pages on the previous agent's conversation**: the glasses used to ask the
+  phone for history exactly once per process (`askedFirstPage` was latched), while switching agents on the phone
+  reconnects, re-handshakes and moves to the new agent's session — the glasses thought the history was already
+  fetched, so the chat page and the home page's "last exchange" kept showing the old agent's content.
+  The glasses now remember **which agent the current chat window belongs to** (judged by the agent name in the
+  handshake frame) and, **whenever the agent name changes on connect**, clear the window and pull the latest page
+  (20 messages) from the phone again. When the new agent has no session at all, the phone returns an empty page —
+  which is equivalent to **starting a new session**: the next spoken message creates one as usual.
+- Switching agents also clears the previous agent's session summaries and current session id from the settings
+  page's "choose session" list, so you cannot pick a session belonging to another agent.
+
 ### Fixed — Phone app
 
 - **Glasses could not connect once the phone screen went off / app went to background**: `AppState` (which owns the
@@ -40,9 +57,11 @@ and the phone app got reclaimed as soon as the screen went off, so the glasses c
 - `AppState.init()` is now idempotent (`AtomicBoolean` + `CompletableDeferred`, later callers wait for the first to
   finish): the Activity and the foreground service share one initialisation, so there are never two pairing ports
   or two connections.
-- Requests `BLUETOOTH_CONNECT` (API 31+) and `POST_NOTIFICATIONS` (API 33+) at first launch as needed; the former is
-  a hard prerequisite for the `connectedDevice` foreground service type — without it `startForeground` throws
+- Requests `BLUETOOTH_CONNECT` (API 31+) and `POST_NOTIFICATIONS` (API 33+) at first launch as needed; the former
+  is a hard prerequisite for the `connectedDevice` foreground service type — without it `startForeground` throws
   `SecurityException`.
+- Switching agents clears the "start new session" pending flag (`newSessionPending`): switching to an agent lands
+  directly on that agent's most recent session instead of being dragged back by the previous pending flag.
 
 ### Changed — Phone app
 
@@ -62,6 +81,8 @@ and the phone app got reclaimed as soon as the screen went off, so the glasses c
 
 - The frame protocol is still **proto v3**, unchanged. v0.1.0 and v0.1.1 interoperate in any pairing (the handshake
   only checks the proto version, not the app version).
+- This re-release only bumps `versionCode` (glasses 3 → 4 / phone 2 → 3); `versionName` stays `0.1.1`, so devices
+  running the previous build can install over it directly.
 
 ## [v0.1.0] — 2026-12-14
 
@@ -194,5 +215,6 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
-[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.1.1...HEAD
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0
+[v0.1.1]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1

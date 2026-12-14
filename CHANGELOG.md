@@ -5,10 +5,13 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **v0.1.1**（两端 App 的 `versionName` 统一为 `0.1.1`，`versionCode` 分别是眼镜 3 / 手机 2）。
+当前版本 **v0.1.1**（两端 App 的 `versionName` 统一为 `0.1.1`，`versionCode` 分别是眼镜 4 / 手机 3）。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
 
 ## [v0.1.1] — 2026-12-14
+
+> 本版**重新发布过一次**：切 agent 后 home / chat 记录不跟随的修复并入了 v0.1.1（App 版本号不变，
+> `versionCode` 眼镜 3 → 4 / 手机 2 → 3），GitHub 上 `v0.1.1` 的 APK 资产已被新构建覆盖。
 
 修两处「明明连着却用着别扭」：眼镜端 App 在前台会把系统息屏时间顶掉；手机端一息屏／切后台就被系统回收，眼镜连不上。
 
@@ -23,6 +26,16 @@ v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期�
 - 去掉 `onCreate` 里**无条件**的 `FLAG_KEEP_SCREEN_ON` —— 之前它直接把系统息屏时间 override 成常亮，
   眼镜摘下来也不熄；现在改由上面这个开关控制。
 
+### Fixed — 眼镜端
+
+- **切换智能体后，home / chat 页还停在旧 agent 的聊天记录**：眼镜端原来只在**整个进程第一次握手**时向手机
+  要一次历史（`askedFirstPage` 置位一次就不再要），而手机端切 agent 会重连重握手并切到新 agent 的会话 ——
+  眼镜端却以为「历史已经要过了」，于是 chat 页的对话和 home 页的「最后对话」一直留着上一个 agent 的内容。
+  现在眼镜端记住「当前 chat 窗口属于哪个 agent」（判据 = 握手帧里的 agent 名），**连上手机时只要 agent 名变了**
+  就清空窗口并向手机重拉最新一页（20 条）；新 agent 还没有任何会话时手机回空页 —— 等价于**开始新会话**，
+  下一句语音照旧自动建一个新会话。
+- 切 agent 时顺带清掉设置页「选择会话」里旧 agent 的会话摘要与当前会话 id，避免误点到别的 agent 的会话。
+
 ### Fixed — 手机端
 
 - **息屏／切后台后眼镜连不上**：`AppState`（持有 RFCOMM `Link`：数据通道 + 配对端口）从 Activity 的 `lazy`
@@ -34,6 +47,8 @@ v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期�
   Activity 与前台服务共用同一份初始化，不会起两个配对端口、连两次。
 - 首次启动按需申请 `BLUETOOTH_CONNECT`（API 31+）与 `POST_NOTIFICATIONS`（API 33+）；
   前者是 `connectedDevice` 类型前台服务的硬性前提，缺了 `startForeground` 会抛 `SecurityException`。
+- 切换智能体时清掉「开始新会话」的待建标记（`newSessionPending`）：换 agent 直接落到新 agent 最近的那条会话，
+  不会被上一次「开始新会话」的标记带偏。
 
 ### Changed — 手机端
 
@@ -49,6 +64,8 @@ v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期�
 ### 兼容性
 
 - 帧协议仍是 **proto v3**，未改动。v0.1.0 与 v0.1.1 两端可混用（握手只校验 proto 版本，不看 App 版本号）。
+- 本次重新发布只动了 `versionCode`（眼镜 3 → 4 / 手机 2 → 3），`versionName` 仍是 `0.1.1`；
+  已装旧包的设备可以直接覆盖安装。
 
 ## [v0.1.0] — 2026-12-14
 
@@ -153,5 +170,6 @@ v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期�
 - 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
   与同名 AIUI 版是两套实现，别混。
 
-[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.1.1...HEAD
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0
+[v0.1.1]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1

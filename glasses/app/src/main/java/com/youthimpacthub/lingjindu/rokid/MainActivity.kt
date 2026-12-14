@@ -60,7 +60,8 @@ class MainActivity : ComponentActivity() {
     private var historyReplace = false                  // 这次要的是"最新一页"（替换）而不是"更早一页"（前插）
     private var discard = false                         // 双击取消：丢掉这一段的录音结果
     private var entryPage = "home"                      // 这次录音从哪一页发起（取消时回这里）
-    private var askedFirstPage = false                   // 已经向手机要过首页了吗
+    // shortcut: 拿握手帧里的 agent 名当身份，两个同名 agent 会认成同一个（别名已带 id，正常不会撞）
+    private var chatAgent = ""                          // 这份 chat 窗口属于哪个 agent（换 agent 就重拉）
     private var prependCount by mutableStateOf(0)        // 最近一次往前插了几条（保持滚动位置）
 
     /** 滚动命令：序号 + 方向（true = 往更早）。chat 页用它驱动 LazyColumn。 */
@@ -101,11 +102,13 @@ class MainActivity : ComponentActivity() {
                     paired = true
                     Pairing.markHandshaked(this)
                 }
-                // 连上手机 → 要最新一页（默认 20 条）作为 chat 窗口
-                if (st.connected && !askedFirstPage) {
-                    askedFirstPage = true
-                    historyReplace = true
-                    link.requestHistory(0L)
+                // 连上手机（含切换 agent 后的重连）→ 把 chat/home 换成这个 agent 的最新一页；
+                // 这个 agent 没有会话时手机回空 → 等价于开始新会话
+                if (st.connected && st.agentName != chatAgent) {
+                    chatAgent = st.agentName
+                    clearChat()
+                    historyReplace = true      // 下一帧历史 = 替换窗口
+                    if (!link.requestHistory(0L)) chatAgent = ""   // 没发出去 → 下次连上重来
                 }
             },
             onText = { t, mine, id, ts ->
@@ -228,6 +231,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 清空 chat 窗口（home 的「最后对话」跟着空）；换 agent 与开始新会话都用它。 */
+    private fun clearChat() {
+        prependCount = 0
+        hasEarlier = false
+        lines = emptyList()
+        History.save(this, lines)
+    }
+
     /** 往更早翻一页：向手机要"我手上最早那条之前"的 20 条。 */
     private fun loadEarlier() {
         if (!hasEarlier) return
@@ -279,9 +290,7 @@ class MainActivity : ComponentActivity() {
                 0 -> {                                     // 开始新会话
                     if (!link.setSession("")) { notice = "手机未连接"; return }
                     curSession = ""
-                    lines = emptyList()                     // 清空 chat 页
-                    History.save(this, lines)
-                    prependCount = 0
+                    clearChat()
                     historyReplace = true
                     page = "chat"
                     notice = "已开始新会话"
@@ -335,9 +344,7 @@ class MainActivity : ComponentActivity() {
                 if (pick == null) { settingsBack(); return }
                 if (!link.setSession(pick.id)) { notice = "手机未连接"; return }
                 curSession = pick.id
-                lines = emptyList()                       // 换成新会话的窗口
-                History.save(this, lines)
-                prependCount = 0
+                clearChat()                                // 换成新会话的窗口
                 historyReplace = true                      // 下一帧历史 = 替换窗口
                 link.requestHistory(0L)
                 page = "chat"
@@ -348,7 +355,16 @@ class MainActivity : ComponentActivity() {
             "agent" -> {
                 val pick = agents.getOrNull(settingsSel)
                 if (pick != null) {
-                    notice = if (link.setAgent(pick.first)) "已切换到 ${pick.second}" else "手机未连接"
+                    if (link.setAgent(pick.first)) {
+                        notice = "已切换到 ${pick.second}"
+                        // 会话列表与 chat 窗口都是旧 agent 的，先清掉；手机重连握手后按新 agent 重拉
+                        sessions = emptyList()
+                        curSession = ""
+                        chatAgent = ""
+                        clearChat()
+                    } else {
+                        notice = "手机未连接"
+                    }
                 }
                 settingsBack()
             }
