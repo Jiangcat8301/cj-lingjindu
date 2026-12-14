@@ -34,6 +34,35 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
 ---
 
+## 📸 Screenshots
+
+### Glasses app (480×640 mono-green display)
+
+<div align="center">
+<img src="screenshots/glasses-home.png" width="240" alt="Glasses home page">
+<img src="screenshots/glasses-chat.png" width="240" alt="Glasses chat page">
+<img src="screenshots/glasses-settings.png" width="240" alt="Glasses settings page">
+</div>
+
+| home | chat | settings |
+|---|---|---|
+| Connection state, current agent, last exchange | What you said right-aligned, what the agent said left-aligned, swipe to page | Start new session / choose session / current agent / auto-stop / pairing |
+
+### Phone app (chat / agents / settings)
+
+<div align="center">
+<img src="screenshots/phone-chat.png" width="300" alt="Phone chat page">
+<img src="screenshots/phone-settings.png" width="300" alt="Phone settings page">
+</div>
+
+| chat | settings |
+|---|---|
+| Hold the centre button to record and send, swipe up to confirm, swipe down to cancel | Display preferences, glasses device and pairing, recognition model download state, data cleanup |
+
+> Device addresses and the API key have been masked in the screenshots.
+
+---
+
 ## ☰ Preface · What Lingjindu Means
 
 In the first year of Yuanfeng (1080) of the Song dynasty, the flood at Chanzhou was finally tamed and an imperial
