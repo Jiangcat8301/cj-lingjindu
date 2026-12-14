@@ -2,7 +2,7 @@
 
 > **一语过津渡，万里问灵犀**
 >
-> *A Word Crosses the Ford, Ten Thousand Li to Ask Your Own Agent*
+> *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
 [![Status](https://img.shields.io/badge/status-v0.1.0--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
@@ -11,8 +11,11 @@
 [![ASR](https://img.shields.io/badge/ASR-sherpa--onnx%20%2B%20Paraformer%20%28local%29-00ADD8)]()
 [![Backend](https://img.shields.io/badge/backend-Hermes%20API%20server-003B57)]()
 
-Rokid Glasses 本身不联网、也没有系统级语音助手；想对着眼镜说一句「帮我看看今天的日程」，就得先掏出手机、
-打开另一个 App、把那句话打进去、发出去、再把回复念给你听 —— 这套流程在眼镜上完全没法用。
+[中文](./README.md) | [English](./README-en.md)
+
+Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通过 CXR-L/S 或 AIUI 进行通讯。
+想对着眼镜用语音给家里的 Hermes Agent 下达指令需要经过多道系统路径，眼镜端按键操作也受到诸多限制。
+这就是本项目的起源和要解决的问题。
 
 **灵津渡**把这条链路收成两台原生 App 加一条本地蓝牙通道：眼镜上单击镜腿说话，手机本地把语音转成文字、
 转手交给家里那台跑着 Hermes Agent 的电脑，回包再推回镜片上。全程不用 Rokid SDK、不用 AIUI、不依赖 GMS。
@@ -70,8 +73,7 @@ Rokid Glasses 本身不联网、也没有系统级语音助手；想对着眼镜
 cj-lingjindu/
 ├── glasses/           # 眼镜端原生 App（Kotlin + Compose，包名 …lingjindu.rokid）
 ├── phone/             # 手机端原生 App（Kotlin + Compose，包名 …lingjindu.mobile）
-├── hermes/            # 分发给 Hermes Agent 的东西（skill），不参与 App 构建
-└── temp/              # 本地临时产物
+└── hermes/            # 分发给 Hermes Agent 的东西（skill），不参与 App 构建
 ```
 
 ### 组件职责
@@ -81,7 +83,7 @@ cj-lingjindu/
 | **眼镜端 App** | Rokid Glasses | 录语音、跑 VAD、把 WAV 推给手机、把回复与历史显示在镜片上；只认镜腿 4 个手势 |
 | **手机端 App** | Android 手机（Android 11+） | 蓝牙 client、跑本地 ASR、存会话与消息、管 Hermes agent 列表与地址 |
 | **Hermes API server** | 家里那台电脑 | 真正干活的大脑：收消息、跑 Agent、回包 |
-| **配对二维码 skill** | Hermes Agent 侧 | 从本机 dotenv 取 key，生成手机 App 能扫的三行码 |
+| **配对二维码 skill** | Hermes Agent 侧 | 从本机 `.env` 取 key，生成手机 App 能扫的三行码 |
 
 ### 数据流（一次完整提问）
 
@@ -129,7 +131,7 @@ cj-lingjindu/
 
 然后对 agent 说一句「**装这个 skill，然后出配对码**」。
 
-> 仓库里**不放任何明文密钥**：key 由 skill 在运行时从本机 dotenv 读，扫完即删生成的 PNG。
+> 仓库里**不放任何明文密钥**：key 由 skill 在运行时从本机 `.env` 读，扫完即删生成的 PNG。
 
 ### 3. 让 Agent 生成配对二维码
 
@@ -205,7 +207,7 @@ adb -s <手机> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 | `API_SERVER_KEY` | `%LOCALAPPDATA%\hermes\.env`（默认 profile）<br>`%LOCALAPPDATA%\hermes\profiles\<profile>\.env`（命名 profile） | 该 profile 的 `/p/<profile>/...` 全部端点 |
 | `API_SERVER_PORT` / `API_SERVER_HOST` | **根 `.env`**（多路复用下只在这份生效） | HTTP 监听端口与地址 |
 
-- **密钥永远不进 APK**：眼镜端与手机端都不硬编码任何 key；配对码由 skill 在运行时从 dotenv 读，扫完删 PNG。
+- **密钥永远不进 APK**：眼镜端与手机端都不硬编码任何 key；配对码由 skill 在运行时从 `.env` 读，扫完删 PNG。
 - **路由按 profile 走**：`/p/<profile>/...` 只认该 profile 自己那把 key，拿别的一律 401（fail closed）。
 - **轮换**：改 `.env` 里的 key 后**重新出码重扫**即可，不用卸载重装。
 
@@ -240,6 +242,12 @@ phone/fetch-deps.sh      # 拉 sherpa-onnx AAR（55MB）；模型已改为运行
 - 两端 `versionName` 统一 `0.1.0`；**versionCode 只增不减**（眼镜 2 / 手机 1），否则 `adb install -r` 判降级拒装。
 - 屏上版本号一律读 `BuildConfig.VERSION_NAME`，别写死字符串。
 - 改 payload 格式（配对码三行文本）是**双边契约**：skill 的生成脚本与手机端 `App.kt` 的 `pair()` 必须同时改。
+
+### CI
+
+`.github/workflows/ci.yml` 每次 push 与 PR 都编译两端；打 `v*` tag 时构建**签名** release APK 并上传到
+GitHub Release。签名密钥放在仓库 Secret 里
+（`LINGJINDU_KEYSTORE_BASE64` / `LINGJINDU_STORE_PASSWORD` / `LINGJINDU_KEY_ALIAS` / `LINGJINDU_KEY_PASSWORD`）。
 
 ---
 
@@ -277,6 +285,8 @@ phone/fetch-deps.sh      # 拉 sherpa-onnx AAR（55MB）；模型已改为运行
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（k2-fsa，Apache-2.0）：端侧语音识别运行时。
 - [Paraformer](https://github.com/modelscope/paraformer)（ModelScope，Apache-2.0）：中英粤语三语识别模型。
+- [魔搭社区 ModelScope](https://www.modelscope.cn/)：提供模型下载托管与国内镜像，手机端识别模型的**首选下载源**。
+- [Hugging Face](https://huggingface.co/)：提供模型托管，手机端识别模型的**兜底下载源**（ModelScope 不可达时自动切换）。
 - [Rokid Glasses](https://global.rokid.com/)：本项目在其上做二次开发，与 Rokid 无隶属关系。
 - Hermes Agent（[hermes-agent.nousresearch.com](https://hermes-agent.nousresearch.com/docs)）：本项目的对话后端。
 

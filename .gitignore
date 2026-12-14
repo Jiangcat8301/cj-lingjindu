@@ -7,6 +7,7 @@ captures/
 .externalNativeBuild/
 .cxx/
 .codegraph/
+temp/
 
 # 二进制依赖，跑 phone/fetch-deps.sh 拉回来
 phone/app/libs/*.aar

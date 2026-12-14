@@ -13,6 +13,7 @@ jobs:
     name: build (unsigned)
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - module: glasses
@@ -26,6 +27,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+
+      # gradlew 在 Windows 上检出后没有可执行位 → 手动加回
+      - name: 恢复 gradlew 可执行权限
+        run: chmod +x glasses/gradlew phone/gradlew
 
       # 不用 android-actions/setup-android@v3：它在当前 runner 镜像上
       # `sdkmanager tools` 会报 "Failed to find package 'tools'"（tools 包已废弃）。
@@ -79,6 +84,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+
+      # gradlew 在 Windows 上检出后没有可执行位 → 手动加回
+      - name: 恢复 gradlew 可执行权限
+        run: chmod +x glasses/gradlew phone/gradlew
 
       - name: 装 Android SDK 组件
         run: |

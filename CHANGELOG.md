@@ -67,6 +67,8 @@ v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期�
 - 本 README（重写）：按新架构与实际使用顺序（蓝牙配对 → 装 skill → 出码 → 手机扫码 → 眼镜装 APK →
   开始用）组织，含三段链路说明、帧协议表、凭据规则、排障与已知限制。
 - 本 CHANGELOG（新建）。
+- `README-en.md` 与 `CHANGELOG-en.md`：英文版对应文档。
+- `.github/workflows/ci.yml`：GitHub Actions —— 每次 push / PR 编译两端；打 `v*` tag 构建签名 release APK 并上传到 GitHub Release。
 - 两端设计真源：`glasses/project-ai-md/Design.md`、`phone/project-ai-md/Design.md`。
 
 ### Changed
