@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.1.0--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.1.1--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -32,6 +32,11 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
 > In one line: **the glasses are input and output, the phone is the hub, your Hermes agent is the brain.**
 
+> 👥 **Multiple profiles, switchable on the fly**: one phone can bind several Hermes profiles at once (each with its
+> own API key, LAN/WAN address and alias) without interfering with each other. Long-press a card on the Agents page
+> to switch the active profile, or switch straight from the glasses under *Settings → current agent* — no re-scanning
+> a QR code and no re-pairing the glasses.
+
 ---
 
 ## 📸 Screenshots
@@ -47,7 +52,7 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
 | app | home | chat | settings |
 |---|---|---|---|
-| The real view through the lenses | Connection state, current agent, last exchange | What you said right-aligned, what the agent said left-aligned, swipe to page | Start new session / choose session / current agent / auto-stop / pairing |
+| The real view through the lenses | Connection state, current agent, last exchange | What you said right-aligned, what the agent said left-aligned, swipe to page | Start new session / choose session / current agent / auto-stop / keep screen on / pairing |
 
 ### Phone app
 
@@ -238,7 +243,7 @@ adb -s <phone> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 | **chat** | Record another one | Not at the bottom → scroll to the bottom; at the bottom → back to home | Scroll to older (ask for another page at the top) | Scroll to newer |
 | **settings** | Enter / confirm | Back up one level | Option up | Option down |
 
-The settings page has 5 items: start new session / choose session / current agent / auto-stop / pairing.
+The settings page has 6 items: start new session / choose session / current agent / auto-stop / keep screen on / pairing.
 
 **Phone side** (three tabs: chat / agents / settings):
 

@@ -23,8 +23,8 @@ metadata:
 ## Payload 格式（三行纯文本，`\n` 分隔）
 
 ```
-xiaokuku
-192.168.1.250:20090|ylpb360.com:20090
+<Agent ID = 本 profile 名>
+<内网地址>|<外网地址>
 <API_SERVER_KEY>
 ```
 
@@ -38,7 +38,7 @@ xiaokuku
 **两个至少有一个能通**就算配对成功；默认用内网，连不到自动落外网。
 
 > **为什么第 1 行是 profile 名**：路由前缀和鉴权都按 profile 走。
-> `/p/xiaokuku` 只认 xiaokuku 自己那把 key，拿根 `.env` 的 key 去打 → 401（fail closed）。
+> `/p/<profile>` 只认该 profile 自己那把 key，拿根 `.env` 的 key 去打 → 401（fail closed）。
 > 实测：`/p/default` + 根 key → 200；`/p/xiaokuku` + 根 key → 401。
 
 ### 两个地址怎么来（探测顺序，不能反过来）
@@ -98,7 +98,19 @@ python scripts/gen-pair-qr.py --check --out ~/lingjindu-pair-qr.png
 - **只配命名 profile 不配默认 profile → 监听器根本不启动**（启动守卫缺凭证拒绝 bind）。
 - **model 字段其实不校验**：随便填个 model 名也照跑，路由和鉴权只看路径 + key。
 
-本机实测：`http://<LAN IP>:20090/p/xiaokuku`（根 `.env` 端口 20090，profile 路径 `xiaokuku`）。
+本机实测（根 `.env` 端口 20090）：`http://<LAN IP>:20090/p/<profile>`。
+
+### 各 profile 的 key 现状（2026-12-14）
+
+本机 6 个命名 profile **全部**各自配了一把 `API_SERVER_KEY`（`cash` / `hopecharity` /
+`laojiang` / `mio` / `pangya` / `xiaokuku`），写在各自 `profiles/<name>/.env` 里。
+所以手机 App 可以把**任意一个** agent 单独配对绑定，出码时 `--profile <name>` 指定即可。
+
+新增一个 profile 要做的两件事：① 往 `profiles/<name>/.env` 加 `API_SERVER_KEY=<openssl rand -hex 32>`；
+② 把本 skill 复制到它的 `skills/<分类>/lingjindu/`。
+
+> 写完 key **不用重启 gateway** —— `/p/<profile>` 的鉴权按请求现读该 profile 的 `.env`（实测即时生效）。
+> 但**根 `.env` 的端口/host 改动要重启**（那是监听器 bind 参数）。
 
 ## Pitfall 速查
 
@@ -116,6 +128,7 @@ python scripts/gen-pair-qr.py --check --out ~/lingjindu-pair-qr.png
 | L-10 | 外网地址探测为空 | frpc 里那条映射不是 `type = "tcp"`，或 `localPort` 与 api server 端口不一致（A2A 端口≠HTTP 端口）。脚本按 `localPort == API_SERVER_PORT` 匹配，自己去 toml 里核一遍 |
 | L-11 | 老码（只有一个地址）扫了还能用 | 手机端解析是 `addrLine.split("|")`，只给一个地址时它当内网、外网为空 → 能配对但没 fallback。**向后兼容是故意的**，不是 bug |
 | L-12 | 解图脚本没识别双地址 | `verify-pair-qr.py` 也要按 `|` 切开打印 LAN/WAN 并分别校验 `base` 以 `/p/<Agent ID>` 结尾；只按三行校验会漏掉外网格式错误 |
+| L-13 | 命名 profile 出码时脚本说找不到 key | 该 profile 自己 `.env` 里没有 `API_SERVER_KEY`。**不能回退根 `.env` 的 key**（`/p/<profile>` 只认自己那把，根 key 必然 401，出码必扫不通）——给该 profile 生成一把写进它自己的 `.env` |
 
 ## 校验清单（出码前过一遍）
 
@@ -176,11 +189,12 @@ text = barcode[0].text
 改完的验证口径：**生成 → zxingcpp 解图 → 按手机端解析口径复刻 → 真打一次 `/health` + `/v1/models` + `/v1/chat/completions`**，
 四步全通才算这次格式变更落地。只验证脚本跑通不算。
 
-## 两份副本：仓库是分发源，profile 是运行副本
+## 多份副本：仓库是分发源，各 profile 的运行副本
 
 - **仓库** `hermes/skills/lingjindu/` = 分发源（跟项目源码同仓，给别人/别的机器上的 agent 用），随 git 走。
-- **profile** `skills/cj-dev/lingjindu/` = 运行副本（这台机器的 agent 实际加载的那份）。
-- 改一边要改另一边。两份内容必须一致 —— 但 `skill_manage` 写的副本是 **CRLF**、仓库那份是 LF，
+- **profile 副本** `skills/<分类>/lingjindu/` = 运行副本（这台机器上每个装了它的 agent 各加载自己那份；
+  xiaokuku 在 `skills/cj-dev/lingjindu/`，其余 profile 在 `skills/jiangcat/lingjindu/`）。
+- 改一边要改另一边。所有副本内容必须一致 —— 但 `skill_manage` 写的副本是 **CRLF**、仓库那份是 LF，
   比对用 `diff -r --strip-trailing-cr`；直接 `diff -r` 会把每一行都报成不同，白查一轮。
 - **改了脚本正文但只拿到 skill 编辑工具时**（无法写仓库路径）：SKILL.md 里写清“仓库版是最新、profile 副本待同步”，
   下次有终端时先跑 `diff -r --strip-trailing-cr` 对比再抱一份过去 —— 否则 profile 副本里跑的是旧脚本，

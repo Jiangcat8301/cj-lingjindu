@@ -26,8 +26,8 @@ class MainActivity : ComponentActivity() {
 
     private var linkState by mutableStateOf(Link.State())
     private var page by mutableStateOf("home")          // home | chat | settings
-    /** settings 的子页："" = 主列表；"agent" / "autoStop" / "unpair" / "sessions" / "pair" */
-    private var settingsSub by mutableStateOf("")           // "" | "agent" | "autoStop" | "unpair" | "sessions" | "pair"
+    /** settings 的子页："" = 主列表；"agent" / "autoStop" / "keepOn" / "unpair" / "sessions" / "pair" */
+    private var settingsSub by mutableStateOf("")           // "" | "agent" | "autoStop" | "keepOn" | "unpair" | "sessions" | "pair"
     /** settings 当前选中项下标 */
     private var settingsSel by mutableStateOf(0)
     /**
@@ -47,6 +47,11 @@ class MainActivity : ComponentActivity() {
     private var curSession by mutableStateOf("")
     /** 自动停录（默认开） */
     private var autoStop by mutableStateOf(true)
+    /**
+     * App 在前台时保持眼镜长亮（默认关 = 跟系统息屏时间走）。
+     * 开了才加 FLAG_KEEP_SCREEN_ON，否则系统到点正常息屏。
+     */
+    private var keepOn by mutableStateOf(false)
     /** chat 页消息（带 id，用于向手机要更早的一页） */
     private var lines by mutableStateOf<List<ChatMsg>>(emptyList())
     private var notice by mutableStateOf("")
@@ -72,7 +77,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyKeepScreenOn()          // 默认关 = 系统到点正常息屏（见设置页「保持长亮」）
 
         // 已授权的不要再 request，否则 Rokid 的 AiGrantPermissionsActivity 会顶在最前面挡住 App
         val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
@@ -81,6 +86,8 @@ class MainActivity : ComponentActivity() {
 
         lines = History.load(this)          // 上次的对话，home 的「问」靠它
         autoStop = Prefs.autoStop(this)
+        keepOn = Prefs.keepScreenOn(this)
+        applyKeepScreenOn()
         // 有 token 且上次握过手 = 已配对；否则视为需要重新配对
         paired = Pairing.paired(this) && Pairing.handshaked(this)
 
@@ -190,6 +197,7 @@ class MainActivity : ComponentActivity() {
                         agentName = linkState.agentName,
                         agents = agents,
                         autoStop = autoStop,
+                        keepOn = keepOn,
                         sub = settingsSub,
                         sel = settingsSel,
                         notice = notice,
@@ -247,11 +255,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 按开关设置窗口的常亮标志：开 = 常亮；关 = 交给系统息屏策略。 */
+    private fun applyKeepScreenOn() {
+        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     /** 设置页的行数（滑动选择的范围）。unpair 是确认框，没有可选项。 */
     private fun settingsRows(): Int = when (settingsSub) {
-        "" -> 5
+        "" -> 6
         "agent" -> agents.size
         "autoStop" -> 2
+        "keepOn" -> 2
         "sessions" -> sessions.size
         "pair" -> btDevices.size
         else -> 0
@@ -284,8 +299,12 @@ class MainActivity : ComponentActivity() {
                     settingsSub = "autoStop"
                     settingsSel = if (autoStop) 0 else 1
                 }
+                4 -> {
+                    settingsSub = "keepOn"
+                    settingsSel = if (keepOn) 0 else 1
+                }
                 else -> {
-                    // 第 5 项按配对状态切换：已配对 → 清除配对；未配对 → 选设备主动配对
+                    // 第 6 项按配对状态切换：已配对 → 清除配对；未配对 → 选设备主动配对
                     if (paired) {
                         settingsSub = "unpair"
                     } else {
@@ -337,6 +356,13 @@ class MainActivity : ComponentActivity() {
                 autoStop = settingsSel == 0
                 Prefs.setAutoStop(this, autoStop)
                 notice = if (autoStop) "自动停录：开（2 秒无语音即停）" else "自动停录：关（手动停）"
+                settingsBack()
+            }
+            "keepOn" -> {
+                keepOn = settingsSel == 0
+                Prefs.setKeepScreenOn(this, keepOn)
+                applyKeepScreenOn()
+                notice = if (keepOn) "保持长亮：开（App 在前台时常亮）" else "保持长亮：关（跟随系统息屏）"
                 settingsBack()
             }
             else -> {                              // 清除配对：确认框单击 = 确认

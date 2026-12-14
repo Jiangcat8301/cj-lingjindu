@@ -7,9 +7,61 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The project currently has a single public version, **v0.1.0** (both apps use `versionName` `0.1.0`).
+The current version is **v0.1.1** (both apps use `versionName` `0.1.1`; `versionCode` is 3 for the glasses app and 2 for the phone app).
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [v0.1.1] — 2026-12-14
+
+Two "connected, but awkward to use" fixes: the glasses app used to pin the screen on forever while in the foreground,
+and the phone app got reclaimed as soon as the screen went off, so the glasses could no longer reach it.
+
+### Added — Glasses app
+
+- New fifth settings item, **"keep screen on"** (main list 5 → 6 items, pairing moves to sixth): defaults to **off**
+  = follow the system screen-off timeout; only when on does the app add `FLAG_KEEP_SCREEN_ON` while it is in the
+  foreground. Stored in `SharedPreferences("settings").keepScreenOn` and applied immediately, no restart needed.
+
+### Changed — Glasses app
+
+- Removed the **unconditional** `FLAG_KEEP_SCREEN_ON` from `onCreate` — it used to override the system screen-off
+  timeout outright, so the lens never turned off even with the glasses off your head. It is now controlled by the
+  setting above.
+
+### Fixed — Phone app
+
+- **Glasses could not connect once the phone screen went off / app went to background**: `AppState` (which owns the
+  RFCOMM `Link` — data channel plus the pairing port) was an Activity `lazy` property; it is now a **process-level
+  singleton** via `AppState.of()`, so Activity destruction no longer takes the Bluetooth link with it.
+- New `LinkService` foreground service (`foregroundServiceType="connectedDevice"` + `PARTIAL_WAKE_LOCK` + ongoing
+  notification, `START_STICKY`): the process keeps foreground priority and is not reclaimed, and a uid running a
+  foreground service stays in the FGS state during Doze, so the network is not cut — the whole
+  "receive WAV → local ASR → ask the agent → push the reply back" chain keeps working with the screen off.
+- `AppState.init()` is now idempotent (`AtomicBoolean` + `CompletableDeferred`, later callers wait for the first to
+  finish): the Activity and the foreground service share one initialisation, so there are never two pairing ports
+  or two connections.
+- Requests `BLUETOOTH_CONNECT` (API 31+) and `POST_NOTIFICATIONS` (API 33+) at first launch as needed; the former is
+  a hard prerequisite for the `connectedDevice` foreground service type — without it `startForeground` throws
+  `SecurityException`.
+
+### Changed — Phone app
+
+- **Portrait locked**: `MainActivity` declares `android:screenOrientation="portrait"`, so landscape no longer
+  reflows the layout.
+
+### Changed — Pairing-QR skill (`hermes/skills/lingjindu/`)
+
+- **Multi-profile QR codes**: `gen-pair-qr.py --profile <name>` now reads the `API_SERVER_KEY` from that profile's
+  own `profiles/<name>/.env` and fails loudly (with the command to generate one) when it is missing — it no longer
+  falls back to the root `.env`, because `/p/<profile>` only accepts its own key and a fallback would quietly
+  produce a QR code that cannot authenticate. Only the default profile uses the root `.env`.
+- SKILL.md examples now use `<Agent ID>` / `<LAN address>|<WAN address>` placeholders instead of hardcoding one
+  profile.
+
+### Compatibility
+
+- The frame protocol is still **proto v3**, unchanged. v0.1.0 and v0.1.1 interoperate in any pairing (the handshake
+  only checks the proto version, not the app version).
 
 ## [v0.1.0] — 2026-12-14
 

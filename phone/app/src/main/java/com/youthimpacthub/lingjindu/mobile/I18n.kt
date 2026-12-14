@@ -155,6 +155,8 @@ private val zh = mapOf(
     "err.model.redirectNoLocation" to "重定向缺 Location",
     "err.model.tooManyRedirects" to "重定向次数过多",
     "err.model.incomplete" to "下载不完整 %1\$s/%2\$s",
+    // 前台服务通知（保活）
+    "notif.keepalive" to "正在保持与眼镜的连接",
 )
 
 private val en = mapOf(
@@ -271,6 +273,7 @@ private val en = mapOf(
     "err.model.redirectNoLocation" to "Redirect without Location",
     "err.model.tooManyRedirects" to "Too many redirects",
     "err.model.incomplete" to "Download incomplete %1\$s/%2\$s",
+    "notif.keepalive" to "Keeping the glasses connection alive",
 )
 
 fun t(key: String, lang: Lang): String = (if (lang == Lang.Zh) zh else en)[key] ?: key

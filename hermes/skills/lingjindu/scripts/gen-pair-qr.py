@@ -101,9 +101,22 @@ def read_env_value(env_file: Path, name: str) -> str:
 
 
 def find_key(profile_dir: Path, root_dir: Path, profile: str) -> str:
-    candidates = [profile_dir / ".env"]
-    if profile_dir != root_dir:
-        candidates.append(root_dir / ".env")
+    """取该 profile 自己的 API_SERVER_KEY。
+
+    命名 profile 只能用**自己** .env 里的那把 —— `/p/<profile>` 只认它，别的 key 一律 401
+    (fail closed)。所以命名 profile 缺 key 时直接报错，**不回退根 .env**（回退会安静地产出
+    一张扫不通的码）。只有 default profile 才用根 .env。
+    """
+    if profile and profile != "default":
+        value = read_env_value(profile_dir / ".env", "API_SERVER_KEY")
+        if value:
+            return value
+        raise SystemExit(
+            f"No API_SERVER_KEY in {profile_dir / '.env'} (profile {profile!r}).\n"
+            f"/p/{profile} only accepts that profile's own key - generate one with:\n"
+            f"  python -c \"import secrets;print(secrets.token_hex(32))\""
+        )
+    candidates = [root_dir / ".env"]
     for candidate in candidates:
         value = read_env_value(candidate, "API_SERVER_KEY")
         if value:

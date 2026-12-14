@@ -385,7 +385,9 @@ data class SettingsUiState(
     /** 手机上已注册的智能体：id → 名字 */
     val agents: List<Pair<String, String>> = emptyList(),
     val autoStop: Boolean = true,
-    /** "" = 主列表；"agent" / "autoStop" / "unpair" / "sessions" / "pair" = 子页 */
+    /** App 在前台时保持眼镜长亮（默认关 = 跟随系统息屏） */
+    val keepOn: Boolean = false,
+    /** "" = 主列表；"agent" / "autoStop" / "keepOn" / "unpair" / "sessions" / "pair" = 子页 */
     val sub: String = "",
     val sel: Int = 0,
     val notice: String = "",
@@ -409,6 +411,7 @@ fun SettingsScreen(state: SettingsUiState = SettingsUiState()) {
             if (state.sub.isEmpty()) "设置" else when (state.sub) {
                 "agent" -> "当前智能体"
                 "autoStop" -> "自动停录"
+                "keepOn" -> "保持长亮"
                 "sessions" -> "选择会话"
                 "pair" -> "选择蓝牙设备"
                 else -> "清除配对"
@@ -425,11 +428,12 @@ fun SettingsScreen(state: SettingsUiState = SettingsUiState()) {
                 settingsItem(1, state.sel, "选择会话", "")
                 settingsItem(2, state.sel, "当前智能体", state.agentName.ifBlank { "未激活" })
                 settingsItem(3, state.sel, "自动停录", if (state.autoStop) "开" else "关")
+                settingsItem(4, state.sel, "保持长亮", if (state.keepOn) "开" else "关")
                 // 已配对 → 清除配对；未配对 → 选蓝牙设备主动配对
                 if (state.paired) {
-                    settingsItem(4, state.sel, "清除配对", "")
+                    settingsItem(5, state.sel, "清除配对", "")
                 } else {
-                    settingsItem(4, state.sel, "选择蓝牙设备配对", "")
+                    settingsItem(5, state.sel, "选择蓝牙设备配对", "")
                 }
             }
             "pair" -> {
@@ -455,6 +459,10 @@ fun SettingsScreen(state: SettingsUiState = SettingsUiState()) {
             "autoStop" -> {
                 settingsItem(0, state.sel, "开", "2 秒无语音自动停")
                 settingsItem(1, state.sel, "关", "一直录音，手动停")
+            }
+            "keepOn" -> {
+                settingsItem(0, state.sel, "开", "App 在前台时常亮")
+                settingsItem(1, state.sel, "关", "跟随系统息屏时间")
             }
             "sessions" -> {
                 if (state.sessions.isEmpty()) {

@@ -5,8 +5,50 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-本项目目前只有一个公开版本 **v0.1.0**（两端 App 的 `versionName` 统一为 `0.1.0`）。
+当前版本 **v0.1.1**（两端 App 的 `versionName` 统一为 `0.1.1`，`versionCode` 分别是眼镜 3 / 手机 2）。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
+
+## [v0.1.1] — 2026-12-14
+
+修两处「明明连着却用着别扭」：眼镜端 App 在前台会把系统息屏时间顶掉；手机端一息屏／切后台就被系统回收，眼镜连不上。
+
+### Added — 眼镜端
+
+- 设置页新增第 5 项「**保持长亮**」（主列表 5 → 6 项，配对项下移到第 6 项）：默认 **关** = 跟随系统息屏时间；
+  选「开」才在 App 前台时加 `FLAG_KEEP_SCREEN_ON`。选择存 `SharedPreferences("settings").keepScreenOn`，
+  切换后立即生效，不用重启 App。
+
+### Changed — 眼镜端
+
+- 去掉 `onCreate` 里**无条件**的 `FLAG_KEEP_SCREEN_ON` —— 之前它直接把系统息屏时间 override 成常亮，
+  眼镜摘下来也不熄；现在改由上面这个开关控制。
+
+### Fixed — 手机端
+
+- **息屏／切后台后眼镜连不上**：`AppState`（持有 RFCOMM `Link`：数据通道 + 配对端口）从 Activity 的 `lazy`
+  属性提升为**进程级单例** `AppState.of()`，Activity 销毁不再带走蓝牙链路。
+- 新增 `LinkService` 前台服务（`foregroundServiceType="connectedDevice"` + `PARTIAL_WAKE_LOCK` + 常驻通知，
+  `START_STICKY`）：进程保持前台优先级不被回收；有前台服务的 uid 在 Doze 里是 FGS 状态，网络不被掐断，
+  所以息屏时「收 WAV → 本地 ASR → 问 agent → 回包上屏」整条链路仍然通。
+- `AppState.init()` 改为幂等（`AtomicBoolean` + `CompletableDeferred`，后来的调用方等第一个跑完）：
+  Activity 与前台服务共用同一份初始化，不会起两个配对端口、连两次。
+- 首次启动按需申请 `BLUETOOTH_CONNECT`（API 31+）与 `POST_NOTIFICATIONS`（API 33+）；
+  前者是 `connectedDevice` 类型前台服务的硬性前提，缺了 `startForeground` 会抛 `SecurityException`。
+
+### Changed — 手机端
+
+- **锁定竖屏**：`MainActivity` 加 `android:screenOrientation="portrait"`，横屏不再重排布局。
+
+### Changed — 配对二维码 skill（`hermes/skills/lingjindu/`）
+
+- **多 profile 出码**：`gen-pair-qr.py --profile <name>` 只取该 profile **自己** `profiles/<name>/.env` 里的
+  `API_SERVER_KEY`，缺 key 直接报错并给出生成命令 —— 不再回退根 `.env`（`/p/<profile>` 只认自己的 key，
+  回退会安静地产出一张扫不通的码）。只有 default profile 用根 `.env`。
+- SKILL.md 里的示例改成 `<Agent ID>` / `<内网地址>|<外网地址>` 占位，不再写死某一个 profile。
+
+### 兼容性
+
+- 帧协议仍是 **proto v3**，未改动。v0.1.0 与 v0.1.1 两端可混用（握手只校验 proto 版本，不看 App 版本号）。
 
 ## [v0.1.0] — 2026-12-14
 

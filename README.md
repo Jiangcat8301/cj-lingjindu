@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.1.0--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.1.1--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -31,6 +31,10 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 
 > 一句话：**眼镜当输入输出，手机当中枢，你的 Hermes Agent 当大脑。**
 
+> 👥 **支持多 profile 切换**：一台手机可以同时绑定多个 Hermes profile（每个 profile 各有自己的 API Key、
+> 内网/外网地址与别名），互不干扰。「智能体」页长按卡片即可切换当前 profile，眼镜端「设置 → 当前智能体」
+> 也能直接切 —— 换 profile 不用重新扫码、不用重新配对眼镜。
+
 ---
 
 ## 📸 界面
@@ -46,7 +50,7 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 
 | app | home | chat | settings |
 |---|---|---|---|
-| 眼镜里的真实画面 | 连接状态、当前 agent、最后一段对话 | 我说的右对齐、agent 说的左对齐，可滑动翻页 | 开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 配对项 |
+| 眼镜里的真实画面 | 连接状态、当前 agent、最后一段对话 | 我说的右对齐、agent 说的左对齐，可滑动翻页 | 开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 保持长亮 / 配对项 |
 
 ### 手机端
 
@@ -58,7 +62,7 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 
 | 智能体 | 对话 | 设置 |
 |---|---|---|
-| 绑定的 agent、连接地址、API Key | 长按圆钮录音直发，上滑可待确认、下滑可取消 | 显示偏好、眼镜设备与配对、识别模型下载状态、数据清理 |
+| **多 profile**：绑定的 agent、连接地址、API Key，长按卡片切换 | 长按圆钮录音直发，上滑可待确认、下滑可取消 | 显示偏好、眼镜设备与配对、识别模型下载状态、数据清理 |
 
 > 截图中设备地址与 API Key 已做脱敏处理。
 
@@ -221,7 +225,7 @@ adb -s <手机> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 | **chat** | 再录一段 | 不在底部→回到底部；在底部→回 home | 往更早翻（到头再要一页） | 往更新翻 |
 | **settings** | 进入 / 确认 | 返回上层 | 选项向上 | 选项向下 |
 
-设置页 5 项：开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 配对项。
+设置页 5 项：开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 保持长亮 / 配对项。
 
 **手机端**（对话 / 智能体 / 设置三页）：
 

@@ -80,6 +80,29 @@ enum class VoiceDrag { None, Up, Down }
 
 /** 全量状态 + 动作。够小就不上 ViewModel。 */
 class AppState(private val ctx: Context) {
+
+    companion object {
+        @Volatile
+        private var inst: AppState? = null
+
+        /**
+         * 进程级单例。
+         *
+         * 必须是进程级的：AppState 持有 RFCOMM Link（眼镜↔手机数据通道 + 配对端口），
+         * 挂在 Activity 上 → Activity 一销毁（息屏 / 切后台被回收）链路就死，眼镜连不上。
+         * 前台服务 LinkService 与 Activity 共用这一个实例，进程活着链路就在。
+         */
+        fun of(ctx: Context): AppState = inst ?: synchronized(this) {
+            inst ?: AppState(ctx.applicationContext).also { inst = it }
+        }
+    }
+
+    /** init 已跑过？（Activity 与保活服务都会调 init，只能跑一次） */
+    private val inited = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** init 完成信号：后来的调用方等它，保证读到的是初始化后的状态 */
+    private val initDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+
     val db = Db(ctx)
 
     var lang by mutableStateOf(Lang.Zh)
@@ -377,7 +400,25 @@ class AppState(private val ctx: Context) {
         confirmText = null
     }
 
+    /**
+     * 初始化（读本地配置 → 建库 → 起配对端口 → 自动重连上次选的眼镜）。
+     *
+     * 幂等：Activity 与保活服务都会调它，跑两遍会起两个配对端口 + 连两次。
+     * 第二个调用方会**等**第一个跑完（而不是直接返回），否则调用方读到的还是默认值。
+     */
     suspend fun init() {
+        if (!inited.compareAndSet(false, true)) {
+            initDone.await()
+            return
+        }
+        try {
+            doInit()
+        } finally {
+            initDone.complete(Unit)
+        }
+    }
+
+    private suspend fun doInit() {
         val (mode, l, th) = Prefs.read(ctx)
         timeMode = mode
         lang = l
