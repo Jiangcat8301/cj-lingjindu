@@ -348,7 +348,7 @@ Verified only on the real hardware below; no other devices have been tested:
 | Side | Device | OS |
 | --- | --- | --- |
 | Glasses | Rokid Glasses (1st gen, RV101) | Android 12 / API 31 |
-| Phone | Sony Xperia One m5 (XQ-DQ72) | Android 15 |
+| Phone | Sony Xperia 1 V (XQ-DQ72) | Android 15 |
 
 ---
 

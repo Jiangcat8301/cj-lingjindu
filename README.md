@@ -311,7 +311,7 @@ GitHub Release。签名密钥放在仓库 Secret 里
 | 端 | 设备 | 系统 |
 | --- | --- | --- |
 | 眼镜 | Rokid Glasses 1 代（RV101） | Android 12 / API 31 |
-| 手机 | Sony Xperia One m5（XQ-DQ72） | Android 15 |
+| 手机 | Sony Xperia 1 V（XQ-DQ72） | Android 15 |
 
 ---
 
