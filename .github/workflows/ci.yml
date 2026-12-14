@@ -26,7 +26,19 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
+
+      # 不用 android-actions/setup-android@v3：它在当前 runner 镜像上
+      # `sdkmanager tools` 会报 "Failed to find package 'tools'"（tools 包已废弃）。
+      # runner 预装了 Android SDK，直接用它自己的 sdkmanager 装所需组件。
+      - name: 装 Android SDK 组件
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          for d in glasses phone; do
+            echo "sdk.dir=$ANDROID_SDK_ROOT" > "$d/local.properties"
+          done
 
       - name: 拉二进制依赖（sherpa-onnx AAR）
         if: matrix.module == 'phone'
@@ -67,7 +79,16 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
+
+      - name: 装 Android SDK 组件
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          for d in glasses phone; do
+            echo "sdk.dir=$ANDROID_SDK_ROOT" > "$d/local.properties"
+          done
 
       - name: 还原签名密钥
         env:
