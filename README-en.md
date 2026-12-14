@@ -21,14 +21,14 @@ paths, and the glasses-side button interaction is heavily constrained. This proj
 glasses to speak, the phone transcribes it locally, hands it to the machine running your Hermes Agent, and pushes
 the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
-> 🚀 **[v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0) is out** — 2026-12-14. See [CHANGELOG](./CHANGELOG-en.md).
+> 🚀 **[v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1) is out** — 2026-12-14. See [CHANGELOG](./CHANGELOG-en.md).
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `02fdd407f8dfd050d24cc3be78f187c44bad82de408edff891ebd71f420d7534` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.0/lingjindu-glasses-0.1.0.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | 65.3 MB | `e77d9b6ca20f83b23e37fa9c87979b64dbf1517124f83052c9113c3fb33a4b2d` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.0/lingjindu-phone-0.1.0.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `3d780728e1b90e2b969a484387a72940e99f6641feb2f57f24471cf4f0500dfd` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-glasses-v0.1.1.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | 65.3 MB | `6c2fb827f9ff2b49810a705030b04698267c4c29859ebe0c40b778a3b645040c` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-phone-v0.1.1.apk) |
 >
-> Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
+> Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed. v0.1.0 is still at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
 
 > In one line: **the glasses are input and output, the phone is the hub, your Hermes agent is the brain.**
 
