@@ -17,6 +17,15 @@ Rokid Glasses 本身不联网、也没有系统级语音助手；想对着眼镜
 **灵津渡**把这条链路收成两台原生 App 加一条本地蓝牙通道：眼镜上单击镜腿说话，手机本地把语音转成文字、
 转手交给家里那台跑着 Hermes Agent 的电脑，回包再推回镜片上。全程不用 Rokid SDK、不用 AIUI、不依赖 GMS。
 
+> 🚀 **[v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0) 已发布** — 2026-12-14。详见 [CHANGELOG](./CHANGELOG.md)。
+>
+> | 产物 | 平台 | 大小 | SHA-256 | 下载 |
+> | --- | --- | --- | --- | --- |
+> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `02fdd407f8dfd050d24cc3be78f187c44bad82de408edff891ebd71f420d7534` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.0/lingjindu-glasses-0.1.0.apk) |
+> | 手机端 App | Android 11+ (arm64-v8a) | 65.3 MB | `e77d9b6ca20f83b23e37fa9c87979b64dbf1517124f83052c9113c3fb33a4b2d` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.0/lingjindu-phone-0.1.0.apk) |
+>
+> 两个 APK 用**同一把签名密钥**（有效期 30 年），下载后直接安装即可，无需申请或配置任何签名。
+
 > 一句话：**眼镜当输入输出，手机当中枢，你的 Hermes Agent 当大脑。**
 
 ---
