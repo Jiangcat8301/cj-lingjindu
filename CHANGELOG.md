@@ -5,7 +5,7 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **v0.2.0**（两端 `versionName` `0.2.0` / `versionCode` 8）。最近已发布版本是 v0.1.4。
+当前版本 **v0.2.0**（两端 `versionName` 均为 `0.2.0`，`versionCode` 均为 8），已发布。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
 
 ## [v0.2.0] — 2026-12-16

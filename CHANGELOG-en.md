@@ -7,7 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **v0.2.0** (both apps `versionName` `0.2.0` / `versionCode` 8). The latest published release is v0.1.4.
+The current version is **v0.2.0** (both apps `versionName` `0.2.0` / `versionCode` 8), published.
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
 
