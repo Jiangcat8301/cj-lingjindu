@@ -31,6 +31,8 @@ class Link(
     private val onAgents: (List<Pair<String, String>>) -> Unit,
     /** 手机端会话摘要列表（设置页"选择会话"用）+ 当前会话 id */
     private val onSessions: (List<Proto.SessionBrief>, String) -> Unit,
+    /** 运行进度阶段：thinking / tool / replying / idle（不带内容） */
+    private val onProgress: (String) -> Unit = {},
 ) {
     data class State(
         val connected: Boolean = false,
@@ -202,6 +204,10 @@ class Link(
                             )
                         }.filter { it.id.isNotBlank() }
                         onSessions(list, json.optString("current"))
+                    }
+                    Proto.T_PROGRESS -> {
+                        val j = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        onProgress(j.optString("phase"))
                     }
                 }
             }

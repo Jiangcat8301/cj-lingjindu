@@ -47,11 +47,26 @@ data class Session(
 
 data class Msg(val id: Long, val role: String, val content: String, val ts: Long)
 
+/** 过程步骤事件（只有事件与耗时，不存 reasoning 文本/工具参数/结果） */
+data class Step(
+    val id: Long,
+    val sessionId: String,
+    val runId: String,
+    val userMsgId: Long,
+    val messageId: Long,
+    val seq: Int,
+    val kind: String,        // reasoning | tool
+    val name: String,        // 工具名（reasoning 为空）
+    val toolCallId: String,
+    val durationMs: Long,
+    val ts: Long,
+)
+
 /**
  * 会话与智能体落 SQLite（Android 11 = SQLite 3.22：没有 UPSERT / 窗口函数 / STRICT）。
  * 时间显示方式、5 分钟分批复盘是渲染层偏好，存在 DataStore，不进这里。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -75,6 +90,19 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
         )
         db.execSQL("CREATE INDEX idx_message_session ON message(session_id, id)")
         db.execSQL("CREATE INDEX idx_session_agent ON session(agent_id, updated_at DESC)")
+        createStepTable(db)
+    }
+
+    private fun createStepTable(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE step(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, " +
+                "run_id TEXT NOT NULL DEFAULT '', user_msg_id INTEGER NOT NULL DEFAULT 0, " +
+                "message_id INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, " +
+                "kind TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', tool_call_id TEXT NOT NULL DEFAULT '', " +
+                "duration_ms INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX idx_step_session ON step(session_id, id)")
+        db.execSQL("CREATE INDEX idx_step_run ON step(run_id)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -89,6 +117,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
         if (oldVersion < 3) {
             // 2026-12-14：会话的上下文 token 数（chat 页顶部显示）
             db.execSQL("ALTER TABLE session ADD COLUMN ctx_tokens INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 4) {
+            // 2026-12-15：过程步骤事件表（只有事件与耗时，切换会话不丢进度信息）
+            createStepTable(db)
         }
     }
 
@@ -156,6 +188,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
                 "DELETE FROM message WHERE session_id IN (SELECT id FROM session WHERE agent_id=?)",
                 arrayOf<Any>(id),
             )
+            db.execSQL(
+                "DELETE FROM step WHERE session_id IN (SELECT id FROM session WHERE agent_id=?)",
+                arrayOf<Any>(id),
+            )
             db.execSQL("DELETE FROM session WHERE agent_id=?", arrayOf<Any>(id))
             db.execSQL("DELETE FROM agent WHERE id=?", arrayOf<Any>(id))
             db.setTransactionSuccessful()
@@ -211,6 +247,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
         db.beginTransaction()
         try {
             db.execSQL("DELETE FROM message WHERE session_id=?", arrayOf<Any>(id))
+            db.execSQL("DELETE FROM step WHERE session_id=?", arrayOf<Any>(id))
             db.execSQL("DELETE FROM session WHERE id=?", arrayOf<Any>(id))
             db.setTransactionSuccessful()
         } finally {
@@ -275,6 +312,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
                 "DELETE FROM message WHERE session_id IN (SELECT id FROM session WHERE agent_id=?)",
                 arrayOf<Any>(agentId),
             )
+            db.execSQL(
+                "DELETE FROM step WHERE session_id IN (SELECT id FROM session WHERE agent_id=?)",
+                arrayOf<Any>(agentId),
+            )
             db.execSQL("DELETE FROM session WHERE agent_id=?", arrayOf<Any>(agentId))
             db.setTransactionSuccessful()
         } finally {
@@ -288,6 +329,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
         db.beginTransaction()
         try {
             db.execSQL("DELETE FROM message")
+            db.execSQL("DELETE FROM step")
             db.execSQL("DELETE FROM session")
             db.setTransactionSuccessful()
         } finally {
@@ -299,6 +341,47 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
         "SELECT id,role,content,ts FROM message WHERE session_id=? ORDER BY id",
         arrayOf(sessionId),
     ).use { c -> buildList { while (c.moveToNext()) add(Msg(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))) } }
+
+    /** 插入一条步骤事件，返回自增 id。 */
+    fun addStep(
+        sessionId: String, runId: String, userMsgId: Long, seq: Int, kind: String,
+        name: String = "", toolCallId: String = "",
+    ): Long {
+        val cv = android.content.ContentValues().apply {
+            put("session_id", sessionId)
+            put("run_id", runId)
+            put("user_msg_id", userMsgId)
+            put("message_id", 0L)
+            put("seq", seq)
+            put("kind", kind)
+            put("name", name)
+            put("tool_call_id", toolCallId)
+            put("duration_ms", 0L)
+            put("ts", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("step", null, cv)
+    }
+
+    /** 步骤结束：写回耗时（ms）。 */
+    fun finishStep(id: Long, durationMs: Long) =
+        writableDatabase.execSQL("UPDATE step SET duration_ms=? WHERE id=?", arrayOf<Any>(durationMs, id))
+
+    /** 本轮最终回复落库后，把该 run 的步骤挂到这条 assistant 消息上。 */
+    fun linkSteps(runId: String, messageId: Long) =
+        writableDatabase.execSQL("UPDATE step SET message_id=? WHERE run_id=?", arrayOf<Any>(messageId, runId))
+
+    fun steps(sessionId: String): List<Step> = readableDatabase.rawQuery(
+        "SELECT id,session_id,run_id,user_msg_id,message_id,seq,kind,name,tool_call_id,duration_ms,ts " +
+            "FROM step WHERE session_id=? ORDER BY id",
+        arrayOf(sessionId),
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(
+                Step(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3), c.getLong(4),
+                    c.getInt(5), c.getString(6), c.getString(7), c.getString(8), c.getLong(9), c.getLong(10))
+            )
+        }
+    }
 
     /**
      * 更早的一页：id < before 的最后 limit 条（按 id 升序返回）。

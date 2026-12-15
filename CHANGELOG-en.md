@@ -7,9 +7,42 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **v0.1.3** (both apps use `versionName` `0.1.3` and `versionCode` 5; the glasses app moved up from `0.1.1` / `vc 4`, the phone app from `vc 4` to `vc 5`). The latest published release is v0.1.1; this version is v0.1.3.
+The current version is **v0.1.4** (both apps use `versionName` `0.1.4` and `versionCode` 6). The latest published release is v0.1.3.
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [v0.1.4] — 2026-12-15
+
+Both apps bump `versionName` by 0.0.1 from `0.1.3` to `0.1.4` and `versionCode` by 1 (5 → 6).
+
+### Added — Phone app
+
+- **Progress steps shown and persisted (reasoning / tool events)**: the phone SQLite moves to DB v4 with a new
+  `step` table (`session_id` / `run_id` / `user_msg_id` / `message_id` / `seq` / `kind` / `name` /
+  `tool_call_id` / `duration_ms` / `ts`; no reasoning text, tool arguments or results stored). From the
+  `/v1/runs` event stream:
+  - reasoning spans are inferred client-side (`runStart → first event`, `tool.completed → next event`) and
+    only their duration is recorded;
+  - `tool.started` / `tool.completed` record tool calls and durations (paired by `tool_call_id`);
+  - `message.delta` streams the reply into a temporary bubble, then stores the final message and links the
+    run's steps to its `message_id`;
+  - cancelled / failed turns keep their steps (`message_id=0`, shown under the matching user message).
+  Step lines have no bubble, dim colour, single line: `思考中…… 3s` / `调用工具：xxx`; switching to another
+  session and back reloads them from SQLite so progress info is not lost. Every delete / clear path removes
+  `step` rows too.
+- **Phone chat no longer just spins while waiting**: step lines appear in the message stream; switching back
+  to a running session resumes the live reasoning timer.
+
+### Added — Glasses app
+
+- **Progress phase display**: new frame `T_PROGRESS = 17` (phone → glasses, phase only:
+  `thinking / tool / replying / idle`, no reasoning text or tool content). The glasses chat stream shows a
+  dim single line at the bottom — `思考中…… 3s` (local timer) / `调用工具` / `正在回复…` — cleared on reply,
+  `idle`, disconnect or session switch.
+
+### Changed — both
+
+- Both the phone and glasses UI emulators now demonstrate the progress steps (`?progress=1` plays it).
 
 ## [v0.1.3] — 2026-12-15
 
@@ -295,6 +328,7 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
+[v0.1.4]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4
 [v0.1.3]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0
 [v0.1.1]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1

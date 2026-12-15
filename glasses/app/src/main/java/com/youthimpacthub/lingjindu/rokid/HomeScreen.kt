@@ -32,8 +32,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 /**
  * 眼镜端 home 页（默认页）。
@@ -190,6 +193,9 @@ fun ChatScreen(
     ctxTokens: Int = 0,
     notice: String = "",
     waiting: Boolean = false,
+    /** 运行进度阶段（thinking / tool / replying / 空=无）与起点 elapsedRealtime */
+    progressPhase: String = "",
+    progressSince: Long = 0L,
     /** 滚动命令序号（每次 +1 触发一次滚动） */
     scrollCmd: Int = 0,
     /** true = 往更早翻，false = 往更新翻 */
@@ -335,6 +341,36 @@ fun ChatScreen(
                             lineHeight = 21.sp,
                             textAlign = TextAlign.Start,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+            if (progressPhase.isNotBlank()) {
+                item(key = "progress") {
+                    var tick by remember(progressPhase, progressSince) {
+                        mutableStateOf(android.os.SystemClock.elapsedRealtime())
+                    }
+                    if (progressPhase == "thinking") {
+                        LaunchedEffect(progressPhase, progressSince) {
+                            while (true) {
+                                tick = android.os.SystemClock.elapsedRealtime()
+                                delay(250)
+                            }
+                        }
+                    }
+                    val text = when (progressPhase) {
+                        "thinking" -> "思考中…… ${((tick - progressSince).coerceAtLeast(0) / 1000)}s"
+                        "tool" -> "调用工具"
+                        "replying" -> "正在回复…"
+                        else -> ""
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp, horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.Start,
+                    ) {
+                        Text(
+                            text, color = GreenDim, fontSize = 15.sp, lineHeight = 21.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

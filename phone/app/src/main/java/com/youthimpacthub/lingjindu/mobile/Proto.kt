@@ -57,6 +57,9 @@ object Proto {
     const val T_PAIR_REQ = 15         // 眼镜 → 手机：{proto, glassesVersion, phoneName, token}
     const val T_PAIR_ACK = 16         // 手机 → 眼镜：{proto, phoneVersion, deviceName, token}
 
+    // 运行进度（2026-12-15 加）：手机 → 眼镜，只发阶段不带内容 {phase:"thinking"|"tool"|"replying"|"idle"}
+    const val T_PROGRESS = 17
+
     // 5 分钟录音（双声道 16k）= 19.2MB + 44B 头，留余量到 24MB
     const val MAX_PAYLOAD = 24 * 1024 * 1024
 

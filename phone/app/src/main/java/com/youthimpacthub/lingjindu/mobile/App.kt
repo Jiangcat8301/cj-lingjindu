@@ -136,6 +136,26 @@ class AppState(private val ctx: Context) {
     var messages by mutableStateOf<List<Msg>>(emptyList())
         private set
 
+    /** 当前会话的过程步骤（reasoning / tool 事件，不含内容）；与 messages 一起重载 */
+    var steps by mutableStateOf<List<Step>>(emptyList())
+        private set
+
+    /** 正在流式返回的回复文本（仅当前跑着的那轮；不落库，结束时以正式消息替换） */
+    var streamText by mutableStateOf("")
+        private set
+    var streamSid by mutableStateOf<String?>(null)
+        private set
+
+    /** 正在计时的步骤（reasoning）id 与起点（elapsedRealtime）；0 = 无 */
+    var liveStepId by mutableStateOf(0L)
+        private set
+    var liveStepSince by mutableStateOf(0L)
+        private set
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    /** 从 IO 回调切回主线程更新 Compose 状态 */
+    private fun ui(block: () -> Unit) { mainHandler.post(block) }
+
     /** 当前会话最近一轮的上下文 token 数（= 下一轮会带上的量）；0 = 还没有回复，不显示 */
     var ctxTokens by mutableStateOf(0)
         private set
@@ -528,6 +548,7 @@ class AppState(private val ctx: Context) {
             sessions = emptyList()
             sessionId = null
             messages = emptyList()
+            steps = emptyList()
             ctxTokens = 0
             msgCount = 0
             msgBytes = 0L
@@ -539,11 +560,13 @@ class AppState(private val ctx: Context) {
             // 眼镜端要开新会话：保持"没有当前会话"，下一条消息才建新的
             sessionId = null
             messages = emptyList()
+            steps = emptyList()
             ctxTokens = 0
         } else if (cur == null || sessions.none { it.id == cur }) {
             messageOf(sessions.firstOrNull()?.id)
         } else {
             messages = db.messages(cur)
+            steps = db.steps(cur)
         }
         val (n, bytes) = db.stats(a.id)
         msgCount = n
@@ -556,6 +579,7 @@ class AppState(private val ctx: Context) {
         db.clearMessages(a.id)
         sessionId = null
         messages = emptyList()
+        steps = emptyList()
         refreshSessions()
     }
 
@@ -586,6 +610,7 @@ class AppState(private val ctx: Context) {
         newSessionPending = true
         sessionId = null
         messages = emptyList()
+        steps = emptyList()
         ctxTokens = 0
         refreshSessions()
     }
@@ -593,6 +618,7 @@ class AppState(private val ctx: Context) {
     private fun messageOf(id: String?) {
         sessionId = id
         messages = id?.let { db.messages(it) } ?: emptyList()
+        steps = id?.let { db.steps(it) } ?: emptyList()
         ctxTokens = id?.let { db.sessionCtx(it) } ?: 0
     }
 
@@ -666,6 +692,7 @@ class AppState(private val ctx: Context) {
         if (active == null) {
             sessionId = null
             messages = emptyList()
+            steps = emptyList()
         }
         refreshSessions()
     }
@@ -814,6 +841,11 @@ class AppState(private val ctx: Context) {
         val userId = db.addMessage(sid, "user", text, userTs)
         onUserMsg?.invoke(userId, userTs)
         messages = db.messages(sid)
+        steps = db.steps(sid)
+        streamText = ""
+        streamSid = null
+        liveStepId = 0L
+        liveStepSince = 0L
 
         // 方案 A：上一条还在跑 → 停掉它，丢旧答案，这条重新开一轮
         activeRunId?.let { old ->
@@ -839,6 +871,7 @@ class AppState(private val ctx: Context) {
             }
             if (started == null) {
                 // runs 走不通 → 退回老的 chat/completions，功能不丢
+                if (gen == sendGen) ui { link.sendProgress("thinking") }
                 val reply = Net.chatAny(basesFor(a), a.key, "", sid, text)
                 replyId = db.addMessage(sid, "assistant", reply.text)
                 if (gen == sendGen) updateCtx(sid, reply.promptTokens)
@@ -846,16 +879,103 @@ class AppState(private val ctx: Context) {
                 val (base, run) = started
                 activeRunId = run.runId
                 activeRunBase = base
+                var seq = 0
+                var thinkId = 0L
+                var thinkSince = 0L
+                val openTools = mutableMapOf<String, Pair<Long, Long>>()   // tool_call_id → (stepId, startElapsed)
+                val streamBuf = StringBuilder()
+
+                fun pushSteps() {
+                    val list = db.steps(sid)
+                    ui { if (sessionId == sid) steps = list }
+                }
+                fun startThinking() {
+                    val id = db.addStep(sid, run.runId, userId, seq++, "reasoning")
+                    thinkId = id
+                    thinkSince = android.os.SystemClock.elapsedRealtime()
+                    val since = thinkSince
+                    val list = db.steps(sid)
+                    ui {
+                        liveStepId = id
+                        liveStepSince = since
+                        if (sessionId == sid) steps = list
+                        if (gen == sendGen) link.sendProgress("thinking")
+                    }
+                }
+                fun closeThinking() {
+                    if (thinkId == 0L) return
+                    val id = thinkId
+                    val ms = android.os.SystemClock.elapsedRealtime() - thinkSince
+                    thinkId = 0L
+                    db.finishStep(id, ms)
+                    val list = db.steps(sid)
+                    ui {
+                        if (liveStepId == id) { liveStepId = 0L; liveStepSince = 0L }
+                        if (sessionId == sid) steps = list
+                    }
+                }
+                fun closeTools() {
+                    if (openTools.isEmpty()) return
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    openTools.forEach { (_, p) -> db.finishStep(p.first, now - p.second) }
+                    openTools.clear()
+                    pushSteps()
+                }
+
+                startThinking()
                 try {
-                    val r = Net.runEvents(base, a.key, run.runId)
+                    val r = Net.runEvents(
+                        base, a.key, run.runId,
+                        onFirstDelta = {
+                            closeThinking()
+                            if (gen == sendGen) ui { link.sendProgress("replying") }
+                        },
+                        onDelta = { delta ->
+                            streamBuf.append(delta)
+                            val textNow = streamBuf.toString()
+                            ui {
+                                streamSid = sid
+                                streamText = textNow
+                            }
+                        },
+                        onToolStart = { callId, tool ->
+                            closeThinking()
+                            val id = db.addStep(
+                                sid, run.runId, userId, seq++, "tool",
+                                name = tool, toolCallId = callId,
+                            )
+                            openTools[callId] = id to android.os.SystemClock.elapsedRealtime()
+                            val list = db.steps(sid)
+                            ui {
+                                if (sessionId == sid) steps = list
+                                if (gen == sendGen) link.sendProgress("tool")
+                            }
+                        },
+                        onToolComplete = { callId, _ ->
+                            openTools.remove(callId)?.let { (id, since) ->
+                                db.finishStep(id, android.os.SystemClock.elapsedRealtime() - since)
+                            }
+                            pushSteps()
+                            if (openTools.isEmpty()) startThinking()
+                        },
+                    )
                     if (!r.cancelled) {
                         replyId = db.addMessage(sid, "assistant", r.text)
+                        db.linkSteps(run.runId, replyId)
                         if (gen == sendGen) updateCtx(sid, r.promptTokens)
                     }
                 } finally {
+                    closeThinking()
+                    closeTools()
                     if (activeRunId == run.runId) {      // 已被新一条接管就别清
                         activeRunId = null
                         activeRunBase = null
+                    }
+                    if (gen == sendGen) {
+                        ui {
+                            streamText = ""
+                            streamSid = null
+                        }
                     }
                 }
             }
@@ -867,8 +987,12 @@ class AppState(private val ctx: Context) {
             }
         } finally {
             if (gen == sendGen) {
+                link.sendProgress("idle")
                 sending = false
-                messages = db.messages(sid)
+                if (sessionId == sid) {
+                    messages = db.messages(sid)
+                    steps = db.steps(sid)
+                }
                 refreshSessions()
             }
         }
@@ -1080,10 +1204,7 @@ private fun NavBar(state: AppState, statusPad: Dp) {
                     // 当前会话上下文 token；空会话不显示
                     if (state.ctxTokens > 0) {
                         Spacer(Modifier.width(8.u()))
-                        Text(
-                            String.format(t("chat.ctx", state.lang), fmtCtx(state.ctxTokens)),
-                            color = p.muted, fontSize = 11.sp, maxLines = 1,
-                        )
+                        Stat(Ic.ctx, t("chat.ctx", state.lang), fmtCtx(state.ctxTokens), 11.sp)
                     }
                 }
                 Spacer(Modifier.width(12.u()))
@@ -1614,11 +1735,11 @@ private fun SessionCard(
         Spacer(Modifier.height(6.u()))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(fmtFull(s.updatedAt), color = p.muted, fontSize = 10.5.sp, modifier = Modifier.weight(1f))
-            val meta = buildList {
-                if (s.ctx > 0) add(String.format(t("chat.ctx", lang), fmtCtx(s.ctx)))
-                add(fmtSize(s.bytes))
-            }.joinToString(" · ")
-            Text(meta, color = p.muted, fontSize = 10.5.sp, maxLines = 1)
+            if (s.ctx > 0) {
+                Stat(Ic.ctx, t("chat.ctx", lang), fmtCtx(s.ctx), 10.5.sp)
+                Spacer(Modifier.width(6.u()))
+            }
+            Stat(Ic.disk, t("chat.disk", lang), fmtSize(s.bytes), 10.5.sp)
         }
     }
 }

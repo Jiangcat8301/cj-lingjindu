@@ -167,9 +167,13 @@ object Net {
     /** 一轮的结果：cancelled = 被 stop 掉了（没有回答，别当正常回复落库）；promptTokens = 本轮上下文长度 */
     class RunResult(val text: String, val cancelled: Boolean, val promptTokens: Int = 0)
 
-    /** 读事件流直到 run.completed / run.cancelled；onDelta 逐段回调 */
+    /** 读事件流直到 run.completed / run.cancelled；onDelta 逐段回调，工具事件回调只带 id 与工具名 */
     suspend fun runEvents(
-        base: String, key: String, runId: String, onDelta: (String) -> Unit = {},
+        base: String, key: String, runId: String,
+        onDelta: (String) -> Unit = {},
+        onToolStart: (String, String) -> Unit = { _, _ -> },
+        onToolComplete: (String, String) -> Unit = { _, _ -> },
+        onFirstDelta: () -> Unit = {},
     ): RunResult = withContext(Dispatchers.IO) {
         val c = open("$base/v1/runs/$runId/events", key, "GET")
         try {
@@ -178,6 +182,7 @@ object Net {
             var out = ""
             var cancelled = false
             var promptTokens = 0
+            var sawDelta = false
             val reader = c.inputStream.bufferedReader()
             while (true) {
                 val line = reader.readLine() ?: break
@@ -187,7 +192,16 @@ object Net {
                 val ev = try { JSONObject(raw) } catch (e: Throwable) { continue }
                 when (ev.optString("event")) {
                     "message.delta" -> ev.optString("delta").takeIf { it.isNotEmpty() }?.let {
+                        if (!sawDelta) { sawDelta = true; onFirstDelta() }
                         acc.append(it); onDelta(it)
+                    }
+                    "tool.started" -> {
+                        val id = ev.optString("tool_call_id")
+                        if (id.isNotBlank()) onToolStart(id, ev.optString("tool"))
+                    }
+                    "tool.completed" -> {
+                        val id = ev.optString("tool_call_id")
+                        if (id.isNotBlank()) onToolComplete(id, ev.optString("tool"))
                     }
                     "run.completed" -> {
                         out = ev.optString("output")

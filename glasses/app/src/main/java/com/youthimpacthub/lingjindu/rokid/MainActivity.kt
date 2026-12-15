@@ -59,6 +59,9 @@ class MainActivity : ComponentActivity() {
     private var ctxTokens by mutableStateOf(0)
     private var notice by mutableStateOf("")
     private var waiting by mutableStateOf(false)        // 等手机/LLM 回复 → 标题右侧转圈
+    /** 运行进度阶段（thinking / tool / replying / 空=无）+ 本轮起点（elapsedRealtime） */
+    private var progressPhase by mutableStateOf("")
+    private var progressSince by mutableStateOf(0L)
     private var hasEarlier by mutableStateOf(false)     // 还有更早的历史可要
     private var historyReplace = false                  // 这次要的是"最新一页"（替换）而不是"更早一页"（前插）
     private var discard = false                         // 双击取消：丢掉这一段的录音结果
@@ -99,6 +102,7 @@ class MainActivity : ComponentActivity() {
             ctx = applicationContext,
             onState = { st ->
                 linkState = st
+                if (!st.connected) { progressPhase = ""; progressSince = 0L }
                 if (st.connected && st.agentName.isNotBlank()) notice = ""   // 恢复连接后清掉旧提示
                 // 握手成功 = 这次配对被手机认了（记下来）；断开不清（已配对状态仍成立）
                 if (st.connected) {
@@ -122,6 +126,8 @@ class MainActivity : ComponentActivity() {
                 page = "chat"; notice = ""
                 if (!mine) {
                     waiting = false
+                    progressPhase = ""
+                    progressSince = 0L
                     if (ctx > 0) ctxTokens = ctx
                 }
             },
@@ -151,6 +157,17 @@ class MainActivity : ComponentActivity() {
             onSessions = { list, current ->
                 sessions = list
                 curSession = current
+            },
+            onProgress = { phase ->
+                when (phase) {
+                    "thinking" -> {
+                        progressPhase = "thinking"
+                        progressSince = android.os.SystemClock.elapsedRealtime()
+                    }
+                    "tool" -> progressPhase = "tool"
+                    "replying" -> progressPhase = "replying"
+                    else -> { progressPhase = ""; progressSince = 0L }
+                }
             },
         )
         recorder = Recorder(
@@ -194,6 +211,8 @@ class MainActivity : ComponentActivity() {
                     ctxTokens = ctxTokens,
                     notice = notice,
                     waiting = waiting,
+                    progressPhase = progressPhase,
+                    progressSince = progressSince,
                     scrollCmd = scrollCmd,
                     scrollEarlier = scrollEarlier,
                     onScrollDone = { atTop ->
@@ -247,6 +266,8 @@ class MainActivity : ComponentActivity() {
         hasEarlier = false
         lines = emptyList()
         ctxTokens = 0
+        progressPhase = ""
+        progressSince = 0L
         History.save(this, lines)
     }
 

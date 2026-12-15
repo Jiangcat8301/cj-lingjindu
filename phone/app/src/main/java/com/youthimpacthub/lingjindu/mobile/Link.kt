@@ -287,6 +287,10 @@ class Link(
         return sendFrame(Proto.T_AGENT_LIST, 0, payload)
     }
 
+    /** 运行进度（只发阶段，不发内容）：thinking / tool / replying / idle */
+    fun sendProgress(phase: String): Boolean =
+        sendFrame(Proto.T_PROGRESS, 0, JSONObject().put("phase", phase).toString().toByteArray(Charsets.UTF_8))
+
     private fun sendFrame(type: Int, requestId: Int, payload: ByteArray): Boolean {
         val o = out ?: return false
         return try {

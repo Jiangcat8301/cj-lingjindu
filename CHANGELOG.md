@@ -5,8 +5,37 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **v0.1.3**（两端 `versionName` 均为 `0.1.3`，`versionCode` 均为 5；眼镜端由 `0.1.1` / `vc 4` 升上来，手机端由 `vc 4` 升到 `vc 5`）。最近已发布版本是 v0.1.1，本版即 v0.1.3。
+当前版本 **v0.1.4**（两端 `versionName` 均为 `0.1.4`，`versionCode` 均为 6）。最近已发布版本是 v0.1.3。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
+
+## [v0.1.4] — 2026-12-15
+
+两端 `versionName` 从 `0.1.3` 各升 0.0.1 到 `0.1.4`，`versionCode` 各自 +1（5 → 6）。
+
+### Added — 手机端
+
+- **过程进度显示与持久化（reasoning / tool 事件）**：手机 SQLite 升到 DB v4，新增 `step` 表
+  （`session_id` / `run_id` / `user_msg_id` / `message_id` / `seq` / `kind` / `name` /
+  `tool_call_id` / `duration_ms` / `ts`，不存 reasoning 原文、工具参数或结果）。`/v1/runs` 事件流里：
+  - 客户端按 `runStart → 首个事件`、`tool.completed → 下一事件` 推断 reasoning 区间，记录耗时；
+  - `tool.started` / `tool.completed` 记录工具调用与耗时（按 `tool_call_id` 配对）；
+  - `message.delta` 逐段把回复流式显示在临时气泡里，完成后落为正式消息并把该 run 的步骤挂到 `message_id`；
+  - 取消 / 失败的轮次保留步骤（`message_id=0`，显示在对应用户消息下方）。
+  步骤行不加框、颜色稍暗、单行：`思考中…… 3s` / `调用工具：xxx`；切到别的会话再切回来，
+  过程信息仍从 SQLite 重新加载显示，不会丢失。`Db` 的删会话 / 删 agent / 清缓存路径同步清理 `step`。
+- **手机端对话页在等待时不再只转圈**：nav 栏的发送中动画之外，聊天流里直接显示当前步骤；
+  切回正在跑的会话时 reasoning 行继续实时计时。
+
+### Added — 眼镜端
+
+- **运行进度阶段显示**：新增帧 `T_PROGRESS = 17`（手机 → 眼镜，只发阶段
+  `thinking / tool / replying / idle`，不带 reasoning 文本或工具内容）；眼镜端 chat 页消息流尾部
+  以暗色单行显示 `思考中…… 3s`（本地秒表计时）/ `调用工具` / `正在回复…`，收到回复、
+  `idle`、断开或切会话时清空。
+
+### Changed — 两端
+
+- 手机端 UI 模拟器与眼镜端 UI 模拟器同步加入过程步骤演示（`?progress=1` 可直接播放）。
 
 ## [v0.1.3] — 2026-12-15
 
@@ -235,6 +264,7 @@ v0.1.1 之后的工作：两端 `versionName` 统一升到 `0.1.3`，`versionCod
 - 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
   与同名 AIUI 版是两套实现，别混。
 
+[v0.1.4]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4
 [v0.1.3]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0
 [v0.1.1]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1

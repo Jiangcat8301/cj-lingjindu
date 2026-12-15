@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,12 +59,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -97,7 +100,12 @@ private fun Context.openUrl(url: String) {
     }
 }
 
-private class Row(val msg: Msg, val key: Int, val showTime: Boolean)
+private sealed class ChatRow {
+    abstract val key: Any
+    data class MsgRow(val msg: Msg, override val key: Any, val showTime: Boolean) : ChatRow()
+    data class StepRow(val step: Step, override val key: Any) : ChatRow()
+    data class StreamRow(val text: String, override val key: Any) : ChatRow()
+}
 
 @Composable
 fun ChatPage(state: AppState, scope: CoroutineScope) {
@@ -146,15 +154,32 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
 
             else -> {
                 val start = (msgs.size - window).coerceAtLeast(0)
-                val rows = remember(msgs, start, state.timeMode) {
-                    (start until msgs.size).map { i ->
+                val rows = remember(msgs, state.steps, start, state.timeMode, state.streamText,
+                    state.streamSid, state.sessionId) {
+                    val stepsByMsg = state.steps.filter { it.messageId > 0 }.groupBy { it.messageId }
+                    val stepsByUser = state.steps.filter { it.messageId == 0L }.groupBy { it.userMsgId }
+                    val out = ArrayList<ChatRow>()
+                    for (i in start until msgs.size) {
+                        val m = msgs[i]
                         val prev = if (i > 0) msgs[i - 1] else null
                         val show = when (state.timeMode) {
                             TimeMode.PerMsg -> true
-                            TimeMode.PerBatch -> prev == null || msgs[i].ts - prev.ts > BATCH_GAP_MS
+                            TimeMode.PerBatch -> prev == null || m.ts - prev.ts > BATCH_GAP_MS
                         }
-                        Row(msgs[i], i, show)
+                        if (m.role == "user") {
+                            out += ChatRow.MsgRow(m, "m$i", show)
+                            stepsByUser[m.id]?.forEach { out += ChatRow.StepRow(it, "s${it.id}") }
+                        } else {
+                            stepsByMsg[m.id]?.forEach { out += ChatRow.StepRow(it, "s${it.id}") }
+                            out += ChatRow.MsgRow(m, "m$i", show)
+                        }
                     }
+                    // 正在流式返回的回复草稿（还没落库的 assistant 消息）
+                    if (state.streamSid != null && state.streamSid == state.sessionId &&
+                        state.streamText.isNotBlank()) {
+                        out += ChatRow.StreamRow(state.streamText, "stream")
+                    }
+                    out
                 }
                 // reverseLayout：item 0 就是最新那条，往上滚（末尾）是更早的
                 LazyColumn(
@@ -166,11 +191,18 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                 ) {
                     items(rows.asReversed(), key = { it.key }) { row ->
                         Column {
-                            if (row.showTime) {
-                                TimeStamp(fmtMsg(row.msg.ts),
-                                    center = state.timeMode == TimeMode.PerBatch)
+                            when (row) {
+                                is ChatRow.MsgRow -> {
+                                    if (row.showTime) {
+                                        TimeStamp(fmtMsg(row.msg.ts),
+                                            center = state.timeMode == TimeMode.PerBatch)
+                                    }
+                                    MessageBubble(row.msg)
+                                }
+                                is ChatRow.StepRow -> StepLine(row.step, state.liveStepId,
+                                    state.liveStepSince, state.lang)
+                                is ChatRow.StreamRow -> StreamBubble(row.text)
                             }
-                            MessageBubble(row.msg)
                         }
                     }
                 }
@@ -301,16 +333,60 @@ private fun TimeStamp(text: String, center: Boolean) {
 
 @Composable
 private fun MessageBubble(m: Msg) {
+    Bubble(m.content, mine = m.role == "user", error = m.role == "error")
+}
+
+/** 过程步骤行：不加框、稍暗、单行（思考中…… 3s / 调用工具：xxx） */
+@Composable
+private fun StepLine(step: Step, liveStepId: Long, liveStepSince: Long, lang: Lang) {
     val p = LocalPalette.current
-    val mine = m.role == "user"
+    val live = step.kind == "reasoning" && step.id == liveStepId && liveStepSince > 0
+    var now by remember(step.id, live) {
+        mutableLongStateOf(android.os.SystemClock.elapsedRealtime())
+    }
+    if (live) {
+        LaunchedEffect(step.id) {
+            while (true) {
+                now = android.os.SystemClock.elapsedRealtime()
+                delay(250)
+            }
+        }
+    }
+    val text = if (step.kind == "reasoning") {
+        val secs = if (live) ((now - liveStepSince).coerceAtLeast(0) / 1000)
+                   else (step.durationMs / 1000)
+        String.format(t("progress.thinking", lang), secs)
+    } else {
+        String.format(t("progress.tool", lang), step.name.ifBlank { "?" })
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.u()),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Text(
+            text, color = p.muted, fontSize = 12.5.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 流式回复草稿气泡（还没落库，结束时由正式消息替换） */
+@Composable
+private fun StreamBubble(text: String) {
+    Bubble(text, mine = false, error = false)
+}
+
+@Composable
+private fun Bubble(content: String, mine: Boolean, error: Boolean) {
+    val p = LocalPalette.current
     val bg = when {
         mine -> p.accent
-        m.role == "error" -> p.surface
+        error -> p.surface
         else -> p.surface
     }
     val fg = when {
         mine -> p.onAccent
-        m.role == "error" -> p.accentText
+        error -> p.accentText
         else -> p.text
     }
     Row(
@@ -318,7 +394,7 @@ private fun MessageBubble(m: Msg) {
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Text(
-            m.content,
+            content,
             color = fg,
             fontSize = 14.sp,
             modifier = Modifier.widthIn(max = 312.u())
@@ -589,12 +665,11 @@ fun AgentCard(a: Agent, lang: Lang, onClick: () -> Unit, onLongClick: (Offset) -
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                String.format(t("agent.stats", lang), fmtCtx(a.ctxTotal), fmtSize(a.diskBytes)),
-                color = p.muted,
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Stat(Ic.ctx, t("chat.ctx", lang), fmtCtx(a.ctxTotal), 11.sp)
+                Spacer(Modifier.width(6.u()))
+                Stat(Ic.disk, t("chat.disk", lang), fmtSize(a.diskBytes), 11.sp)
+            }
         }
     }
 }
@@ -841,6 +916,17 @@ internal fun fmtCtx(n: Int): String =
 internal fun fmtSize(bytes: Long): String =
     if (bytes >= 1024 * 1024) String.format(Locale.getDefault(), "%.1fMB", bytes / 1024.0 / 1024.0)
     else String.format(Locale.getDefault(), "%dKB", bytes / 1024)
+
+/** 「图标 + 数值」小字元信息（上下文 / 磁盘占用）：文字改成图标，label 留给无障碍读屏。 */
+@Composable
+internal fun Stat(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, fontSize: TextUnit) {
+    val p = LocalPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = label, tint = p.muted, modifier = Modifier.size((fontSize.value.toInt() + 2).u()))
+        Spacer(Modifier.width(3.u()))
+        Text(value, color = p.muted, fontSize = fontSize, maxLines = 1)
+    }
+}
 
 /**
  * 识别模型信息（settings 页）：名称 + 大小 + 下载状态。
