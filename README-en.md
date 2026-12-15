@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.1.3--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.1.4--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -21,21 +21,22 @@ paths, and the glasses-side button interaction is heavily constrained. This proj
 glasses to speak, the phone transcribes it locally, hands it to the machine running your Hermes Agent, and pushes
 the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
-> 🚀 **[v0.1.3](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3) is out** — 2026-12-15. See [CHANGELOG](./CHANGELOG-en.md).
+> 🚀 **[v0.1.4](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4) is out** — 2026-12-15. See [CHANGELOG](./CHANGELOG-en.md).
 >
-> Highlights: fixes the glasses ANR that made long (≥30s) voice recordings kill the app (`sendWav` moved off the
-> main thread); single-recording limit unified at 5 minutes on both ends; both session lists show total ctx
-> (phone session cards also show local storage usage); phone delete-session / clear-agent-cache / clear-all-cache
-> actions all ask for confirmation, with a new "Session cache" card above About in Settings; chat center button
-> now shows a microphone icon. Both apps are `versionName` `0.1.3` / `versionCode` 5 (protocol-compatible with v0.1.1, mixable).
+> Highlights: both chat pages now show a **progress line** — `Thinking… Ns` (local timer) / `Calling tool: xxx` /
+> `Replying…`. The phone persists the steps in SQLite (DB v4 adds a `step` table storing only events and
+> durations, never reasoning text, tool arguments or results), so switching to another session and back keeps
+> them; the glasses show the phase line and clear it on reply / `idle` / disconnect / session switch.
+> Both apps are `versionName` `0.1.4` / `versionCode` 6 (protocol-compatible with v0.1.3, mixable).
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `69f7642d4dc6d2f2179936f12793c35cf6decda840318c5aa153dcf3eb00b964` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.3/lingjindu-glasses-v0.1.3.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | 65.4 MB | `ac528c700f9129396cf38d068d1b0dc77cafa624051a010c252a1526b95816c8` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.3/lingjindu-phone-v0.1.3.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 17.4 MB | `dc4140780b8474997103506fad94e85f18cad0989effa68f34b4dbef437e837c` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.4/lingjindu-glasses-v0.1.4.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | 65.4 MB | `88309cd80643c5d056609645430af6faae37b0b198f08198da39117bdf893817` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.4/lingjindu-phone-v0.1.4.apk) |
 >
 > Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
-> v0.1.1 is still at [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1), v0.1.0 at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
+> v0.1.3 is still at [releases/tag/v0.1.3](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3),
+> v0.1.1 at [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1), v0.1.0 at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
 
 > In one line: **the glasses are input and output, the phone is the hub, your Hermes agent is the brain.**
 
