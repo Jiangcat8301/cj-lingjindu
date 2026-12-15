@@ -285,10 +285,6 @@ The settings page has 6 items: start new session / choose session / current agen
 | [`glasses/`](glasses/) | Glasses app: `MainActivity` page state machine, `Temple` gestures, `Recorder` recording + VAD, `Link` Bluetooth server, `HomeScreen` three logical pages |
 | [`phone/`](phone/) | Phone app: `App.kt` full state and actions, `Pages` three-tab UI, `Db` SQLite (agent/session/message), `Net` HTTP, `ModelDownloader` model download, `ScanOverlay` scanning |
 | [`hermes/`](hermes/) | The skill distributed to the Hermes Agent (pairing QR generator); the repo is the distribution source, the profile directory is the runtime copy |
-| `glasses/project-ai-md/Design.md` | Glasses UI source of truth (hardware baseline, state machine, display constraints) — **local only, not in the repo** |
-| `phone/project-ai-md/Design.md` | Phone UI source of truth (palette, metrics, feature list, pairing flow) — **local only, not in the repo** |
-
-> The design docs and HTML prototypes are iterated on locally and are not committed (the root `.gitignore` blocks them).
 
 ---
 

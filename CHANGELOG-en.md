@@ -275,7 +275,6 @@ on the lens".
   three-segment path explained, a frame protocol table, credential rules, troubleshooting and known limitations.
 - This CHANGELOG (new).
 - `README-en.md` and `CHANGELOG-en.md`: English counterparts.
-- Design sources of truth: `glasses/project-ai-md/Design.md`, `phone/project-ai-md/Design.md`.
 - `.github/workflows/ci.yml`: GitHub Actions — every push and PR builds both apps; a `v*` tag builds signed
   release APKs and uploads them to the GitHub release.
 

@@ -222,7 +222,6 @@ v0.1.1 之后的工作：两端 `versionName` 统一升到 `0.1.3`，`versionCod
 - 本 CHANGELOG（新建）。
 - `README-en.md` 与 `CHANGELOG-en.md`：英文版对应文档。
 - `.github/workflows/ci.yml`：GitHub Actions —— 每次 push / PR 编译两端；打 `v*` tag 构建签名 release APK 并上传到 GitHub Release。
-- 两端设计真源：`glasses/project-ai-md/Design.md`、`phone/project-ai-md/Design.md`。
 
 ### Changed
 

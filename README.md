@@ -261,10 +261,6 @@ adb -s <手机> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 | [`glasses/`](glasses/) | 眼镜端原生 App：`MainActivity` 页面状态机、`Temple` 镜腿手势、`Recorder` 录音+VAD、`Link` 蓝牙 server、`HomeScreen` 三个逻辑页 |
 | [`phone/`](phone/) | 手机端原生 App：`App.kt` 全量状态与动作、`Pages` 三页 UI、`Db` SQLite（agent/session/message）、`Net` HTTP、`ModelDownloader` 模型下载、`ScanOverlay` 扫码 |
 | [`hermes/`](hermes/) | 分发给 Hermes Agent 的 skill（生成配对二维码），仓库是分发源，profile 目录是运行副本 |
-| `glasses/project-ai-md/Design.md` | 眼镜端 UI 设计真源（硬件基线、状态机、显示硬约束）——**本地文档，不进仓库** |
-| `phone/project-ai-md/Design.md` | 手机端 UI 设计真源（配色、尺寸、功能清单、扫码流程）——**本地文档，不进仓库** |
-
-> 设计文档与 HTML 原型目前只在本机迭代，不进仓库（根 `.gitignore` 已拦）。
 
 ---
 
