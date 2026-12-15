@@ -186,6 +186,8 @@ private fun opsLine(k1: String, v1: String, k2: String, v2: String): AnnotatedSt
 fun ChatScreen(
     lines: List<ChatMsg>,
     agentName: String,
+    /** 当前会话上下文 token（手机端带过来）；0 = 不显示 */
+    ctxTokens: Int = 0,
     notice: String = "",
     waiting: Boolean = false,
     /** 滚动命令序号（每次 +1 触发一次滚动） */
@@ -272,6 +274,14 @@ fun ChatScreen(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            // 上下文 token（agent 名右侧），空会话不显示
+            if (ctxTokens > 0) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (ctxTokens >= 1000) "${ctxTokens / 1000}k ctx" else "$ctxTokens ctx",
+                    color = GreenDim, fontSize = 12.sp, maxLines = 1,
+                )
+            }
             // loading 固定在行末最右
             if (waiting) {
                 Spacer(Modifier.width(8.dp))
@@ -540,12 +550,15 @@ private fun sessionItem(index: Int, sel: Int, s: Proto.SessionBrief, current: Bo
             )
             Spacer(Modifier.weight(1f))
             Text(
-                "共${s.count}条对话",
+                fmtCtxVol(s.ctx) + " · 共${s.count}条对话",
                 color = dim, fontSize = 10.sp, maxLines = 1,
             )
         }
     }
 }
+
+/** 上下文 token 紧凑显示（会话列表用）：0 显示 0 ctx。 */
+private fun fmtCtxVol(n: Int): String = if (n >= 1000) "${n / 1000}k ctx" else "$n ctx"
 
 /** 设置页的一行：标签 + 值；选中项反白（亮绿底 + 黑字，单绿屏上唯一的高对比强调）。 */
 @Composable

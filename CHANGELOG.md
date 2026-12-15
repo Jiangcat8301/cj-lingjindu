@@ -5,8 +5,73 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **v0.1.1**（两端 App 的 `versionName` 统一为 `0.1.1`，`versionCode` 分别是眼镜 4 / 手机 3）。
+当前版本 **v0.1.3**（两端 `versionName` 均为 `0.1.3`，`versionCode` 均为 5；眼镜端由 `0.1.1` / `vc 4` 升上来，手机端由 `vc 4` 升到 `vc 5`）。最近已发布版本是 v0.1.1，本版即将发布。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
+
+## [v0.1.3] — 2026-12-15
+
+v0.1.1 之后的工作：两端 `versionName` 统一升到 `0.1.3`，`versionCode` 各自 +1（眼镜 4 → 5、手机 4 → 5）。
+
+### Added — 手机端
+
+- **发送链路改走 API server 的 `/v1/runs`**：`Net.runStart()` 提交一轮（服务端返回 202 Accepted）、
+  `Net.runEvents()` 读 SSE 事件流（`message.delta` / `run.completed` / `run.cancelled`）直到拿到结果；
+  `AppState.send()` 现在开一轮 run，而不是一次 `chat/completions`。
+- **「新指令来了就丢掉上一轮」（方案 A）**：上一条还在跑时，`Net.runStop()` 调 `POST /v1/runs/{id}/stop`
+  停掉它，旧那轮的事件流收到 `run.cancelled` → 不落库（这条 `send()` 返回 0），然后新开一轮；
+  被停掉的那条 `send()` 回来时不再改状态、不写错误（`sendGen` 代次保护）。
+- 临时调试入口：`adb shell am start -n com.youthimpacthub.lingjindu.mobile/.MainActivity --es debug_text "文本"`
+  直接以文字走 `send()`（走新会话；`--es debug_keep 1` 留在当前会话）；为此 `MainActivity` 增加
+  `onNewIntent`，manifest 增加 `launchMode="singleTop"`。
+- **chat 页顶部显示当前会话上下文 token**：取最近一轮响应的 `usage.prompt_tokens`（runs 是 `run.completed.usage.input_tokens`，
+  兼容退回 `chat/completions` 的 `usage.prompt_tokens`），存 `session.ctx_tokens`（DB v2→v3 迁移）；
+  手机端 NavBar 右侧（按钮左边）显示 `上下文 17.3k`，空会话不显示；T_TEXT / T_HISTORY 载荷加 `ctx` 字段转发给眼镜。
+- **可选的 ASR 标点模型（offlinePunctuation）**：设置页「识别模型」卡下方新增「标点符号模型」卡——说明用途，用户点「下载标点模型」
+  才从 ModelScope（ranger810 镜像，CT-Transformer zh-en int8，约 72MB）下载到 `filesDir/punct/`；下载后默认启用，
+  识别文本会过一遍 `OfflinePunctuation.addPunctuation` 再发出；卡上「启用/禁用」分段开关与「删除」：
+  禁用立即 `Punctuator.release()` 从内存卸载引擎、不删模型，启用后台重新加载；删除 = 卸载 + 删文件回到未下载。
+  没下载 / 禁用 / 出错都原样返回，不强制。
+- **会话列表（手机端抽屉）**：每张会话卡右上角加单独「删除」按钮（删除前弹确认框；删的是当前会话则自动切到新会话），
+  底部显示该会话当前总 ctx（`上下文 17.3k`）；眼镜端设置页「选择会话」列表每行也显示 `17k ctx · 共x条对话`。
+- **手机端智能体长按菜单加「清除会话缓存」**：确认后删除该 agent 在本地 SQLite 的全部 session / message
+  （保留 agent 信息）；若删的是当前激活 agent，chat 页自动切到新会话。
+- **手机端设置页「关于」上方新增「会话缓存」卡**：「清除所有会话缓存」确认后删除本地全部 session / message
+  （保留所有 agent），chat 页开始新会话。
+- **手机端存储/上下文占用展示**：agent 卡片底部 API Key 行右侧显示该 agent 所有会话的总 ctx 与本地存储占用；
+  会话卡右下角同时显示该会话 ctx 与存储占用；设置页「会话缓存」卡显示本地存储占用。
+  （存储占用 = 消息内容 UTF-8 字节数，内联图片 data URL 文本也计入。）
+- **手机端 chat 页中间大圆钮图标改为话筒**（非 chat 页保持原气泡图标）。
+- **单次录音上限统一为 5 分钟**（手机端长按录音 / 眼镜端录音，自动停录与手动停录同一上限）；
+  `Proto.MAX_PAYLOAD` 16MB → 24MB（5 分钟双声道 16k WAV = 19.2MB）。
+
+### Fixed — 手机端
+
+- `runStart` 把 202 当失败（只认 200/201）→ 手机一直静默退回旧的 `chat/completions`，`/v1/runs` 那条路
+  其实从没真的走过。现在接受 2xx。
+- 请求里 `model` 传空（用 profile 默认模型）：传 agent 名会被上游网关判 `model not authorized`（403），
+  Hermes 那边显示成"API key 被拒 / Your request was not processed"。
+- **切网后仍先打不可达的内网地址**：`registerDefaultNetworkCallback` 在 `onAvailable` / `onLost` 时清空
+  探活缓存 `lanProbe`（改 `ConcurrentHashMap`）；`Net.health()` 单独用 2s connectTimeout（业务请求仍 8s）；
+  manifest 加 `ACCESS_NETWORK_STATE`。
+
+### Changed — 手机端
+
+- 「发送中」动画挪到聊天页顶部智能体名字右侧（转圈短弧），页面底部原来那块独立的「发送中…」文字删掉。
+- chat 页左上角标题由「对话」改为当前激活智能体的显示名（别名优先），右侧原来那份小号智能体名去掉（右侧只剩发送动画与上下文 token）。
+- 眼镜端回屏按回复 id 判断（`replyId > 0` 才回屏），被后一条停掉的那条不再回屏（不再取 `messages.lastOrNull()`）。
+
+### Fixed — 眼镜端
+
+- **会话列表显示当前总 ctx**：`T_SESSION_LIST` 载荷每项加 `ctx`（会话 `ctx_tokens`），设置页「选择会话」每行显示 `17k ctx · 共x条对话`。
+- **长语音（≥30s）录完后 app 莫名退出**：根因不是内存，是眼镜端主线程同步发 WAV
+  （`MainActivity.onDone` → `Link.sendWav` → `Proto.write` 一次写 2.7MB，RFCOMM 实测 12~15s）
+  超过 5s 输入超时被判 ANR（`dumpsys dropbox --print data_app_anr` 主线程栈即 `sendWav`）。
+  `sendWav` 改为后台线程写、所有整帧写出用 `writeLock` 串行；录音结束立即切 chat 页，
+  主线程不再被大帧阻塞。
+- **聊天记录页永远不自动熄屏**：`applyKeepScreenOn()` 改为 `keepOn || page == "chat"`，与「保持长亮」开关
+  无关；换页时 `LaunchedEffect(page, keepOn)` 重算标志。
+- **chat 页顶部显示当前会话上下文 token**：agent 名右侧显示 `17k ctx`（来自手机随 T_TEXT / T_HISTORY 帧转发的 `ctx` 字段）；
+  切会话 / 换 agent / 清空会话时归零。
 
 ## [v0.1.1] — 2026-12-14
 
@@ -170,6 +235,6 @@ v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期�
 - 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
   与同名 AIUI 版是两套实现，别混。
 
-[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.1.1...HEAD
+[v0.1.3]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0
 [v0.1.1]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1

@@ -55,6 +55,10 @@ object Ic {
         stroke("M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3M4 12h16")
     }
     val close: ImageVector by lazy { stroke("M6 6l12 12M18 6L6 18") }
+    /** 话筒（chat 页中间大按钮）。 */
+    val mic: ImageVector by lazy {
+        stroke("M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3M8 21h8")
+    }
     val bolt: ImageVector by lazy { stroke("M13 2 5 14h6l-1 8 8-12h-6z") }
 
     /** 手电筒（HTML 原型 scan.flash 同款路径）。 */

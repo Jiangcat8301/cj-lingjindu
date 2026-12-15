@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.1.1--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.1.3--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()

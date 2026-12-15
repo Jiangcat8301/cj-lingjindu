@@ -57,17 +57,19 @@ object Proto {
     const val T_PAIR_REQ = 15         // 眼镜 → 手机：{proto, glassesVersion, phoneName, token}
     const val T_PAIR_ACK = 16         // 手机 → 眼镜：{proto, phoneVersion, deviceName, token}
 
-    const val MAX_PAYLOAD = 16 * 1024 * 1024
+    // 5 分钟录音（双声道 16k）= 19.2MB + 44B 头，留余量到 24MB
+    const val MAX_PAYLOAD = 24 * 1024 * 1024
 
     /** 历史消息一项（两端同构）：id / 文本 / 是不是我说的 / 时间戳（毫秒） */
     data class HistItem(val id: Long, val text: String, val mine: Boolean, val ts: Long)
 
-    /** 会话摘要（两端同构）：id / 最后一条发给 agent 的指令 / 最后发送时间 / 消息条数 */
+    /** 会话摘要（两端同构）：id / 最后一条发给 agent 的指令 / 最后发送时间 / 消息条数 / 当前总 ctx */
     data class SessionBrief(
         val id: String,
         val last: String,
         val ts: Long,
         val count: Int,
+        val ctx: Int = 0,
     )
 
     class Frame(val type: Int, val requestId: Int, val payload: ByteArray)

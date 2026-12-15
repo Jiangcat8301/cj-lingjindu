@@ -18,46 +18,65 @@ class WavRecorder {
 
     @Volatile
     private var running = false
+    /** 本次录音是否还在（从 start 到 stop 之间）；到 5 分钟上限线程自己退但数据仍可取 */
+    private var active = false
 
     private val rate = 16000
 
     @SuppressLint("MissingPermission")   // 调用方在开始前已确认 RECORD_AUDIO
     fun start() {
-        if (running) return
+        if (active) return
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = if (minBuf > 0) minBuf.coerceAtLeast(rate / 5 * 2) else rate / 5 * 2
         val r = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, bufSize)
-        if (r.state != AudioRecord.STATE_INITIALIZED) return
+        if (r.state != AudioRecord.STATE_INITIALIZED) {
+            r.release()
+            return
+        }
         pcm.reset()
         rec = r
+        active = true
         running = true
         r.startRecording()
         thread = Thread {
             val buf = ByteArray(bufSize)
-            while (running) {
+            var total = 0
+            // 单次录音最多 5 分钟（16k 单声道 16bit → 32KB/s × 300s = 9.6MB）
+            while (running && total < MAX_BYTES) {
                 val n = r.read(buf, 0, buf.size)
-                if (n > 0) synchronized(pcm) { pcm.write(buf, 0, n) }
+                if (n > 0) {
+                    synchronized(pcm) { pcm.write(buf, 0, n) }
+                    total += n
+                }
             }
+            running = false
         }.also { it.start() }
     }
 
     /** 停录并返回 wav；没录到东西返回 null。 */
     fun stop(): ByteArray? {
-        if (!running) return null
+        if (!active) return null
+        active = false
         running = false
         thread?.join(500)
         thread = null
-        val r = rec ?: return null
+        val r = rec
         rec = null
-        try {
-            r.stop()
-        } catch (_: Throwable) {
+        if (r != null) {
+            try {
+                r.stop()
+            } catch (_: Throwable) {
+            }
+            r.release()
         }
-        r.release()
         val data = synchronized(pcm) { pcm.toByteArray() }
         if (data.size < rate / 2) return null      // 不足 0.25 秒当误触
         return wrapWav(data)
+    }
+
+    companion object {
+        private const val MAX_BYTES = 16000 * 2 * 300    // 5 分钟上限
     }
 
     private fun wrapWav(pcmData: ByteArray): ByteArray {

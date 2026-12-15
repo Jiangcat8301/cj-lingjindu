@@ -57,7 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -65,6 +69,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -131,10 +136,18 @@ class AppState(private val ctx: Context) {
     var messages by mutableStateOf<List<Msg>>(emptyList())
         private set
 
+    /** 当前会话最近一轮的上下文 token 数（= 下一轮会带上的量）；0 = 还没有回复，不显示 */
+    var ctxTokens by mutableStateOf(0)
+        private set
+
     /** 当前活跃 agent 的本地历史：条数与内容总字节数（设置页展示）。 */
     var msgCount by mutableStateOf(0)
         private set
     var msgBytes by mutableStateOf(0L)
+        private set
+
+    /** 本地全部会话消息占用的字节数（设置页「会话缓存」卡展示）。 */
+    var cacheBytes by mutableStateOf(0L)
         private set
 
     /* ---------- 眼镜端（蓝牙） ---------- */
@@ -209,7 +222,7 @@ class AppState(private val ctx: Context) {
         },
         onHistoryReq = { before ->
             val (items, hasMore) = historyPage(before)
-            link.sendHistory(items, hasMore)
+            link.sendHistory(items, hasMore, ctxTokens)
         },
         onAgentListReq = {
             // 眼镜设置页要看"手机上已注册的智能体"：回 id + 名字（有别名时 = "别名 (id)"）
@@ -306,9 +319,12 @@ class AppState(private val ctx: Context) {
             val replyId = send(text) { userId, ts ->
                 link.sendMine(text, reqId, userId, ts)   // 指令本身先回眼镜的 chat 页（右对齐）
             }
-            val reply = messages.lastOrNull()
-            if (reply != null && reply.role != "user") {
-                link.sendText(reply.content, reqId, replyId, reply.ts)
+            // replyId=0 = 这条是"订正"，并进了正在跑的那一轮；回复由那一轮给出，这里不重复回屏
+            if (replyId > 0) {
+                val reply = messages.firstOrNull { it.id == replyId }
+                if (reply != null && reply.role != "user") {
+                    link.sendText(reply.content, reqId, reply.id, reply.ts, ctxTokens)
+                }
             }
         }
     }
@@ -346,6 +362,11 @@ class AppState(private val ctx: Context) {
     var scan by mutableStateOf(false)
     var listening by mutableStateOf(false)
     var sending by mutableStateOf(false)
+    /** 正在跑的 run：方案 A 要在收到新指令时把它 stop 掉 */
+    var activeRunId by mutableStateOf<String?>(null)
+    var activeRunBase by mutableStateOf<String?>(null)
+    /** 每次 send() 自增；被后一条停掉的那条回来时不改状态、不落错误 */
+    private var sendGen = 0
     var busyText by mutableStateOf<String?>(null)
 
     /* ---------- 识别模型（不再捆在 APK 里，首次启动下载） ---------- */
@@ -360,6 +381,21 @@ class AppState(private val ctx: Context) {
     /** 正在下载中 */
     var modelDownloading by mutableStateOf(false)
     var toast by mutableStateOf<String?>(null)
+
+    /* ---------- 标点模型（可选，用户点了才下载；不下载/禁用就不加标点） ---------- */
+    var punctReady by mutableStateOf(false)
+        private set
+    /** 已下载但被用户禁用 */
+    var punctDisabled by mutableStateOf(false)
+        private set
+    var punctDownloading by mutableStateOf(false)
+        private set
+    var punctDownloaded by mutableStateOf(0L)
+        private set
+    var punctTotal by mutableStateOf(0L)
+        private set
+    var punctError by mutableStateOf("")
+        private set
 
     /** 长按录音的手势方向：None=正常录音中，Up=已上滑（提示"进入确认模式"），Down=已下滑（提示"取消录音"）。 */
     var dragMode by mutableStateOf(VoiceDrag.None)
@@ -427,12 +463,16 @@ class AppState(private val ctx: Context) {
         glassesAddress = addr
         glassesVersion = ver
         glassesToken = tok
+        watchNetwork()
         load()
         refreshBonded()
         // 内外网选路：不再轮询探活，改成每条消息发送前探一次（结果 10 分钟内复用），见 basesFor()
         // 识别模型：首次启动自动下载（不再捆在 APK 里）
         modelReady = ModelDownloader.ready(ctx)
         if (!modelReady) ensureModel(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
+        // 标点模型：不自动下载，只读当前状态
+        punctReady = ModelDownloader.punctReady(ctx)
+        punctDisabled = Prefs.punctDisabled(ctx)
         // 眼镜端主动配对时连本机的配对端口（手机当 server）
         link.startPairServer { glassesAddr, token, gVersion ->
             // 回调在蓝牙线程 → 状态更新切回主线程
@@ -479,11 +519,16 @@ class AppState(private val ctx: Context) {
     }
 
     private fun refreshSessions() {
+        // 重新读 agents 以刷新卡片上的总 ctx / 磁盘占用
+        agents = db.agents()
+        active = agents.firstOrNull { it.active } ?: agents.firstOrNull()
+        cacheBytes = db.allBytes()
         val a = active
         if (a == null) {
             sessions = emptyList()
             sessionId = null
             messages = emptyList()
+            ctxTokens = 0
             msgCount = 0
             msgBytes = 0L
             return
@@ -494,6 +539,7 @@ class AppState(private val ctx: Context) {
             // 眼镜端要开新会话：保持"没有当前会话"，下一条消息才建新的
             sessionId = null
             messages = emptyList()
+            ctxTokens = 0
         } else if (cur == null || sessions.none { it.id == cur }) {
             messageOf(sessions.firstOrNull()?.id)
         } else {
@@ -513,9 +559,41 @@ class AppState(private val ctx: Context) {
         refreshSessions()
     }
 
+    /** 清除某个 agent 的会话缓存（删本地 SQLite 的 session + message）；删的是当前激活 agent 时 chat 页切到新会话。 */
+    fun clearAgentSessions(id: String) {
+        db.clearMessages(id)
+        if (id == active?.id) {
+            newSessionPending = true
+            messageOf(null)
+        }
+        refreshSessions()
+    }
+
+    /** 删除一条会话；删的是 chat 页当前会话时自动切到新会话。 */
+    fun deleteSession(id: String) {
+        val cur = id == sessionId
+        db.deleteSession(id)
+        if (cur) {
+            newSessionPending = true
+            messageOf(null)
+        }
+        refreshSessions()
+    }
+
+    /** 清空本地所有会话缓存（保留 agent），chat 页开始新会话。 */
+    fun clearAllSessions() {
+        db.clearAllSessions()
+        newSessionPending = true
+        sessionId = null
+        messages = emptyList()
+        ctxTokens = 0
+        refreshSessions()
+    }
+
     private fun messageOf(id: String?) {
         sessionId = id
         messages = id?.let { db.messages(it) } ?: emptyList()
+        ctxTokens = id?.let { db.sessionCtx(it) } ?: 0
     }
 
     fun pick(id: String) {
@@ -544,8 +622,22 @@ class AppState(private val ctx: Context) {
         return if (lanAlive(a, lan)) listOf(lan, wan) else listOf(wan, lan)
     }
 
-    /** agent id → (上次探活时刻, 内网是否通) */
-    private val lanProbe = mutableMapOf<String, Pair<Long, Boolean>>()
+    /** agent id → (上次探活时刻, 内网是否通)。网络一变就清（ConcurrentHashMap：网络回调线程也会清） */
+    private val lanProbe = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Boolean>>()
+
+    /**
+     * 切网（Wi-Fi ↔ 蜂窝 / 换 Wi-Fi）后探活缓存必须失效：否则 TTL 内仍认为内网通，
+     * 候选顺序把不可达的内网排第一 → 白等 connectTimeout 才落外网（P-LJ-26）。
+     */
+    private fun watchNetwork() {
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { lanProbe.clear() }
+                override fun onLost(network: android.net.Network) { lanProbe.clear() }
+            })
+        } catch (_: Throwable) {}
+    }
 
     /** 内网是否可达：10 分钟内探过的直接复用，过期才真探一次。 */
     private suspend fun lanAlive(a: Agent, lan: String): Boolean {
@@ -650,10 +742,64 @@ class AppState(private val ctx: Context) {
     suspend fun modelInfo(): Pair<String, Long> =
         ModelDownloader.DISPLAY_NAME to ModelDownloader.totalSize(ctx)
 
+    /** 下载标点模型（只在设置页点了下载才调；幂等）。下完后默认启用。 */
+    fun ensurePunctModel(scope: CoroutineScope) {
+        if (punctDownloading) return
+        if (ModelDownloader.punctReady(ctx)) {
+            punctReady = true
+            return
+        }
+        punctDownloading = true
+        punctError = ""
+        scope.launch {
+            ModelDownloader.punctDownload(
+                ctx = ctx,
+                onProgress = { done, total ->
+                    punctDownloaded = done
+                    punctTotal = total
+                },
+                onDone = {
+                    punctReady = true
+                    punctDownloading = false
+                    punctDisabled = false
+                    scope.launch { Prefs.setPunctDisabled(ctx, false) }
+                },
+                onError = { msg ->
+                    punctError = msg
+                    punctDownloading = false
+                },
+            )
+        }
+    }
+
+    /** 启用 / 禁用标点：禁用 → 立即从内存卸载引擎；启用 → 后台重新加载（模型不删）。 */
+    fun setPunctEnabled(enabled: Boolean, scope: CoroutineScope) {
+        punctDisabled = !enabled
+        if (enabled) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { Punctuator.load(ctx) }
+        } else {
+            Punctuator.release()
+        }
+        scope.launch { Prefs.setPunctDisabled(ctx, !enabled) }
+    }
+
+    /** 删除标点模型：卸载引擎 + 删文件，回到未下载状态（不再加标点）。 */
+    fun deletePunctModel(scope: CoroutineScope) {
+        Punctuator.release()
+        ModelDownloader.punctDelete(ctx)
+        punctReady = false
+        punctDisabled = false
+        punctDownloaded = 0L
+        punctTotal = 0L
+        punctError = ""
+        scope.launch { Prefs.setPunctDisabled(ctx, false) }
+    }
+
+
     /**
      * 发一条用户消息并取回复。
      * onUserMsg 在用户消息落库后立刻回调（带 id 与时间戳），眼镜端靠它把"我说的"先回屏。
-     * 返回 agent 回复的消息 id。
+     * 返回 agent 回复的消息 id；0 = 这条被丢弃（被后一条指令停掉了）。
      */
     suspend fun send(text: String, onUserMsg: ((Long, Long) -> Unit)? = null): Long {
         val a = active ?: run { toast = t("voice.noAgent", lang); return 0L }
@@ -668,21 +814,73 @@ class AppState(private val ctx: Context) {
         val userId = db.addMessage(sid, "user", text, userTs)
         onUserMsg?.invoke(userId, userTs)
         messages = db.messages(sid)
+
+        // 方案 A：上一条还在跑 → 停掉它，丢旧答案，这条重新开一轮
+        activeRunId?.let { old ->
+            activeRunBase?.let { Net.runStop(it, a.key, old) }
+            toast = t("chat.stopped", lang)
+        }
+        val gen = ++sendGen        // 被停掉的那条 send 回来时不许再改状态 / 落库
+
         sending = true
         var replyId = 0L
         try {
-            // 双地址：内网优先，外网兜底（哪个通用哪个）
-            val reply = Net.chatAny(basesFor(a), a.key, a.name, sid, text)
-            replyId = db.addMessage(sid, "assistant", reply.text)
+            // 新开一个 run（地址内网优先、外网兜底）
+            var started: Pair<String, Net.Run>? = null
+            for (b in basesFor(a)) {
+                if (b.isBlank()) continue
+                try {
+                    // model 传空 = 用 profile 默认模型。传 agent 名会被上游网关判 model not authorized（403）
+                    started = b to Net.runStart(b, a.key, "", sid, text)
+                    break
+                } catch (e: Throwable) {
+                    // 这个地址不行 → 试下一个
+                }
+            }
+            if (started == null) {
+                // runs 走不通 → 退回老的 chat/completions，功能不丢
+                val reply = Net.chatAny(basesFor(a), a.key, "", sid, text)
+                replyId = db.addMessage(sid, "assistant", reply.text)
+                if (gen == sendGen) updateCtx(sid, reply.promptTokens)
+            } else {
+                val (base, run) = started
+                activeRunId = run.runId
+                activeRunBase = base
+                try {
+                    val r = Net.runEvents(base, a.key, run.runId)
+                    if (!r.cancelled) {
+                        replyId = db.addMessage(sid, "assistant", r.text)
+                        if (gen == sendGen) updateCtx(sid, r.promptTokens)
+                    }
+                } finally {
+                    if (activeRunId == run.runId) {      // 已被新一条接管就别清
+                        activeRunId = null
+                        activeRunBase = null
+                    }
+                }
+            }
         } catch (e: Throwable) {
-            // shortcut: 错误消息落库时已翻好，之后切语言不会跟着变（要跟就得存 key 而不是成品文案）
-            replyId = db.addMessage(sid, "error", t("chat.failed", lang) + tf(e.message ?: "", lang))
+            // 被后一条停掉时 runEvents 可能抛（连接被断）→ 不算错误，也不落库
+            if (gen == sendGen) {
+                // shortcut: 错误消息落库时已翻好，之后切语言不会跟着变（要跟就得存 key 而不是成品文案）
+                replyId = db.addMessage(sid, "error", t("chat.failed", lang) + tf(e.message ?: "", lang))
+            }
         } finally {
-            sending = false
-            messages = db.messages(sid)
-            refreshSessions()
+            if (gen == sendGen) {
+                sending = false
+                messages = db.messages(sid)
+                refreshSessions()
+            }
         }
         return replyId
+    }
+
+    /** 记下本轮上下文长度（= 最近一轮的 usage prompt tokens；手机端是真源） */
+    private fun updateCtx(sid: String, n: Int) {
+        if (n > 0) {
+            ctxTokens = n
+            db.setSessionCtx(sid, n)
+        }
     }
 
     /**
@@ -852,7 +1050,9 @@ fun App(state: AppState) {
 private fun NavBar(state: AppState, statusPad: Dp) {
     val p = LocalPalette.current
     val title = when (state.page) {
-        Page.Chat -> t("nav.chat", state.lang)
+        // chat 页左上角直接显示当前激活的智能体（别名优先）
+        Page.Chat -> state.active?.displayName?.takeIf { it.isNotBlank() }
+            ?: t("nav.chat", state.lang)
         Page.Agent -> t("nav.agent", state.lang)
         Page.Settings -> t("nav.setting", state.lang)
     }
@@ -869,6 +1069,25 @@ private fun NavBar(state: AppState, statusPad: Dp) {
                 // 品牌短杠在标题「下方」（原型的 h1::after），放上面会像一条卡的假滚动条
                 Box(Modifier.width(22.u()).height(3.u()).clip(RoundedCornerShape(2.u())).background(p.accent))
             }
+            // 通讯中动画 + 上下文 token（右侧按钮左边）
+            if (state.page == Page.Chat && state.active != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (state.sending) {
+                        SendingRing()
+                        Spacer(Modifier.width(4.u()))
+                        Text(t("chat.sending", state.lang), color = p.muted, fontSize = 11.sp, maxLines = 1)
+                    }
+                    // 当前会话上下文 token；空会话不显示
+                    if (state.ctxTokens > 0) {
+                        Spacer(Modifier.width(8.u()))
+                        Text(
+                            String.format(t("chat.ctx", state.lang), fmtCtx(state.ctxTokens)),
+                            color = p.muted, fontSize = 11.sp, maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.u()))
+            }
             when {
                 state.page == Page.Chat && state.active != null -> NavButton(Ic.sessions, t("nav.sessions", state.lang)) {
                     state.drawer = true
@@ -878,6 +1097,28 @@ private fun NavBar(state: AppState, statusPad: Dp) {
                 }
             }
         }
+    }
+}
+
+/** 通讯中标识：转圈的短弧（眼镜端 WaitingSpinner 同款观感）。 */
+@Composable
+private fun SendingRing() {
+    val p = LocalPalette.current
+    val spin = rememberInfiniteTransition(label = "sending")
+    val deg by spin.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(900)),
+        label = "deg",
+    )
+    Canvas(Modifier.size(14.u()).rotate(deg)) {
+        drawArc(
+            color = p.muted,
+            startAngle = 0f,
+            sweepAngle = 110f,
+            useCenter = false,
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+        )
     }
 }
 
@@ -1061,7 +1302,7 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Ic.chat, contentDescription = t("tab.chat", state.lang), tint = p.onAccent,
+                Icon(if (state.page == Page.Chat) Ic.mic else Ic.chat, contentDescription = t("tab.chat", state.lang), tint = p.onAccent,
                     modifier = Modifier.size(24.u()))
             }
         }
@@ -1279,6 +1520,7 @@ private fun CircleAction(
 private fun SessionDrawer(state: AppState, statusPad: Dp) {
     val p = LocalPalette.current
     val w: Dp = (LocalU.current * 332f).dp      // 85% × 390
+    var deleting by remember { mutableStateOf<Session?>(null) }
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = state.drawer,
@@ -1314,17 +1556,41 @@ private fun SessionDrawer(state: AppState, statusPad: Dp) {
                     verticalArrangement = Arrangement.spacedBy(8.u()),
                 ) {
                     state.sessions.forEach { s ->
-                        SessionCard(s, s.id == state.sessionId) { state.pick(s.id) }
+                        SessionCard(
+                            s, s.id == state.sessionId, state.lang,
+                            onClick = { state.pick(s.id) },
+                            onDelete = { deleting = s },
+                        )
                     }
                 }
             }
             }
         }
     }
+    deleting?.let { s ->
+        ConfirmDialogBox(
+            title = t("chat.deleteConfirmTitle", state.lang),
+            body = t("chat.deleteConfirmBody", state.lang),
+            confirmText = t("chat.delete", state.lang),
+            lang = state.lang,
+            onDismiss = { deleting = null },
+            onConfirm = {
+                state.deleteSession(s.id)
+                state.toast = t("chat.sessionDeleted", state.lang)
+                deleting = null
+            },
+        )
+    }
 }
 
 @Composable
-private fun SessionCard(s: Session, active: Boolean, onClick: () -> Unit) {
+private fun SessionCard(
+    s: Session,
+    active: Boolean,
+    lang: Lang,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val p = LocalPalette.current
     Column(
         Modifier.fillMaxWidth()
@@ -1332,11 +1598,28 @@ private fun SessionCard(s: Session, active: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(12.u())).background(p.control)
             .clickable(onClick = onClick).padding(12.u()),
     ) {
-        Text(s.id, color = p.muted, fontSize = 11.sp, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                s.id, color = p.muted, fontSize = 11.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            Text(
+                t("chat.delete", lang), color = p.accentText, fontSize = 11.sp,
+                modifier = Modifier.clickable(onClick = onDelete)
+                    .padding(start = 10.u(), top = 2.u(), bottom = 2.u()),
+            )
+        }
         Spacer(Modifier.height(4.u()))
         Text(s.preview.ifBlank { "—" }, color = p.text, fontSize = 13.sp, maxLines = 2)
         Spacer(Modifier.height(6.u()))
-        Text(fmtFull(s.updatedAt), color = p.muted, fontSize = 10.5.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(fmtFull(s.updatedAt), color = p.muted, fontSize = 10.5.sp, modifier = Modifier.weight(1f))
+            val meta = buildList {
+                if (s.ctx > 0) add(String.format(t("chat.ctx", lang), fmtCtx(s.ctx)))
+                add(fmtSize(s.bytes))
+            }.joinToString(" · ")
+            Text(meta, color = p.muted, fontSize = 10.5.sp, maxLines = 1)
+        }
     }
 }
 
@@ -1384,6 +1667,77 @@ class AsrRunner(private val ctx: Context) {
 
     suspend fun run(wav: ByteArray): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val a = asr ?: Asr(ctx.applicationContext).also { asr = it }
-        a.decode(wav)
+        val text = a.decode(wav)
+        // 标点：模型已下载且没被禁用才用；不满足就释放引擎（不占内存），原样返回
+        if (!ModelDownloader.punctReady(ctx) || Prefs.punctDisabled(ctx)) {
+            Punctuator.release()
+            text
+        } else {
+            Punctuator.add(ctx.applicationContext, text)
+        }
+    }
+}
+
+/**
+ * 标点引擎（offlinePunctuation）的进程内单例：管加载 / 释放 / 推理。
+ * 禁用或删除标点模型时调 [release] 把模型从内存卸载；启用时再 [load] 回来。
+ * 出任何错都退回原文（宁可没标点，不能发不出去）。
+ */
+object Punctuator {
+    private var engine: com.k2fsa.sherpa.onnx.OfflinePunctuation? = null
+
+    /** 引擎当前是否在内存里 */
+    @Volatile
+    var loaded = false
+        private set
+
+    /** 确保引擎已加载（幂等）；模型没下载或加载失败返回 null。 */
+    @Synchronized
+    fun load(ctx: Context): com.k2fsa.sherpa.onnx.OfflinePunctuation? {
+        engine?.let { return it }
+        if (!ModelDownloader.punctReady(ctx)) return null
+        return try {
+            com.k2fsa.sherpa.onnx.OfflinePunctuation(
+                null,
+                com.k2fsa.sherpa.onnx.OfflinePunctuationConfig(
+                    com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig(
+                        ctTransformer = java.io.File(ModelDownloader.punctDir(ctx), "model.int8.onnx").absolutePath,
+                        numThreads = 2,
+                        debug = false,
+                        provider = "cpu",
+                    ),
+                ),
+            ).also {
+                engine = it
+                loaded = true
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("Punctuator", "load failed: $t")
+            null
+        }
+    }
+
+    /** 从内存卸载（禁用 / 删除 / 模型不在时调）。没加载过是空操作。 */
+    @Synchronized
+    fun release() {
+        try {
+            engine?.release()
+        } catch (_: Throwable) {
+        }
+        engine = null
+        loaded = false
+    }
+
+    /** 给文本加标点；引擎不在就先加载，失败/异常原样返回。 */
+    @Synchronized
+    fun add(ctx: Context, text: String): String {
+        if (text.isBlank()) return text
+        val e = load(ctx) ?: return text
+        return try {
+            e.addPunctuation(text)
+        } catch (t: Throwable) {
+            android.util.Log.w("Punctuator", "add failed: $t")
+            text
+        }
     }
 }

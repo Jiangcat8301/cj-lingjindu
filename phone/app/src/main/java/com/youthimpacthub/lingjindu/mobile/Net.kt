@@ -16,7 +16,7 @@ class ApiException(val code: Int, msg: String) : IOException(msg)
  */
 object Net {
 
-    class Reply(val text: String)
+    class Reply(val text: String, val promptTokens: Int = 0)
 
     /**
      * 两个地址（内网 / 外网）的可达性。
@@ -37,7 +37,7 @@ object Net {
     /** 单个地址探活（不带 key）。 */
     suspend fun health(base: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            val c = open("$base/health", null)
+            val c = open("$base/health", null, connectTimeoutMs = 2_000)   // 探活别等满 8s
             try {
                 c.responseCode == 200
             } finally {
@@ -92,12 +92,12 @@ object Net {
         prompt: String,
     ): Reply = withContext(Dispatchers.IO) {
         val payload = JSONObject()
-            .put("model", model)
             .put("stream", false)
             .put(
                 "messages",
                 org.json.JSONArray().put(JSONObject().put("role", "user").put("content", prompt)),
             )
+        if (model.isNotBlank()) payload.put("model", model)
         val c = open("$base/v1/chat/completions", key, "POST", sessionId)
         try {
             c.doOutput = true
@@ -108,7 +108,101 @@ object Net {
             val text = root.optJSONArray("choices")
                 ?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
             if (text.isBlank()) throw IOException("empty reply")
-            Reply(text)
+            // 本轮送进模型的完整上下文长度（= 下一轮要发的量）
+            Reply(text, root.optJSONObject("usage")?.optInt("prompt_tokens") ?: 0)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    // ---- /v1/runs：让"后一条指令订前一条"成立（steer 需要 run_id，chat/completions 没有）----
+
+    /** 一次运行：run_id + 服务端会话 id */
+    class Run(val runId: String, val sessionId: String)
+
+    /** 提交一个 run（按 session_id 续接上下文） */
+    suspend fun runStart(
+        base: String, key: String, model: String, sessionId: String, input: String,
+    ): Run = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("input", input).put("session_id", sessionId)
+        if (model.isNotBlank()) payload.put("model", model)
+        val c = open("$base/v1/runs", key, "POST")
+        try {
+            c.doOutput = true
+            c.outputStream.use { it.write(payload.toString().toByteArray()) }
+            val code = c.responseCode
+            if (code !in 200..299) throw ApiException(code, "run HTTP $code")   // 服务端返回 202 Accepted
+            val root = JSONObject(body(c))
+            val rid = root.optString("run_id")
+            if (rid.isBlank()) throw IOException("no run_id")
+            Run(rid, root.optString("session_id", sessionId))
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /**
+     * 停掉正在跑的 run（方案 A：新指令来了就丢掉上一轮）。
+     * 服务端返回 200 {status:"stopping"}，随后事件流会收到 run.cancelled。
+     */
+    suspend fun runStop(base: String, key: String, runId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                val c = open("$base/v1/runs/$runId/stop", key, "POST")
+                try {
+                    c.doOutput = true
+                    c.outputStream.use { it.write("{}".toByteArray()) }
+                    val ok = c.responseCode in 200..299
+                    if (!ok) android.util.Log.i("lingjindu", "stop $runId HTTP ${c.responseCode}")
+                    ok
+                } finally {
+                    c.disconnect()
+                }
+            } catch (e: Throwable) {
+                android.util.Log.i("lingjindu", "stop $runId failed: $e")
+                false
+            }
+        }
+
+    /** 一轮的结果：cancelled = 被 stop 掉了（没有回答，别当正常回复落库）；promptTokens = 本轮上下文长度 */
+    class RunResult(val text: String, val cancelled: Boolean, val promptTokens: Int = 0)
+
+    /** 读事件流直到 run.completed / run.cancelled；onDelta 逐段回调 */
+    suspend fun runEvents(
+        base: String, key: String, runId: String, onDelta: (String) -> Unit = {},
+    ): RunResult = withContext(Dispatchers.IO) {
+        val c = open("$base/v1/runs/$runId/events", key, "GET")
+        try {
+            c.setRequestProperty("Accept", "text/event-stream")
+            val acc = StringBuilder()
+            var out = ""
+            var cancelled = false
+            var promptTokens = 0
+            val reader = c.inputStream.bufferedReader()
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (!line.startsWith("data:")) continue      // ": keepalive" 之类直接跳过
+                val raw = line.removePrefix("data:").trim()
+                if (raw.isEmpty() || raw == "[DONE]") continue
+                val ev = try { JSONObject(raw) } catch (e: Throwable) { continue }
+                when (ev.optString("event")) {
+                    "message.delta" -> ev.optString("delta").takeIf { it.isNotEmpty() }?.let {
+                        acc.append(it); onDelta(it)
+                    }
+                    "run.completed" -> {
+                        out = ev.optString("output")
+                        // runs 的 usage.input_tokens = 本轮 prompt_tokens（实测同会话逐轮递增）
+                        promptTokens = ev.optJSONObject("usage")?.optInt("input_tokens") ?: 0
+                        break
+                    }
+                    "run.cancelled", "run.failed", "run.interrupted" -> {
+                        cancelled = true
+                        break
+                    }
+                }
+            }
+            if (out.isBlank() && !cancelled) out = acc.toString()
+            RunResult(out, cancelled, promptTokens)
         } finally {
             c.disconnect()
         }
@@ -119,10 +213,11 @@ object Net {
         key: String?,
         method: String = "GET",
         sessionId: String? = null,
+        connectTimeoutMs: Int = 8_000,
     ): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method
-        c.connectTimeout = 8_000
+        c.connectTimeout = connectTimeoutMs
         c.readTimeout = 300_000   // agent 跑多轮工具时回包常超 2 分钟，120s 会误报 timeout
         c.setRequestProperty("Accept", "application/json")
         if (key != null) c.setRequestProperty("Authorization", "Bearer $key")

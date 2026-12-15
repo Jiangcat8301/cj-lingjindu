@@ -9,21 +9,25 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 识别模型下载器（2026-12-14 蒋老师要求：手机端不再捆绑模型文件，首次启动自动下载）。
+ * 模型下载器（2026-12-14 蒋老师要求：手机端不再捆绑模型文件，首次启动自动下载）。
+ *
+ * 两套模型，同一套下载逻辑：
+ *  - 识别模型（Paraformer）：首次启动自动下载到 `filesDir/paraformer/`
+ *  - 标点模型（offlinePunctuation，可选）：用户在设置页点了才下载到 `filesDir/punct/`
  *
  * 模型源 = **ModelScope 优先**（国内可达），HuggingFace 兜底：
  * HuggingFace 在国内时快时慢、甚至直接连不上；ModelScope 上是同一模型
  * （csukuangfj/sherpa-onnx-paraformer-trilingual-zh-cantonese-en）的国内镜像，
  * `tokens.txt` 与官方那份逐字节一致（实测 118931 字节）。
  *
- * 下载到 `filesDir/paraformer/`（App 私有目录，不用外部存储权限）。
+ * 下载到 `filesDir/<name>/`（App 私有目录，不用外部存储权限）。
  * 断点续传：未下完的存成 `<name>.part`，重试走 HTTP Range 接着下。
  */
 object ModelDownloader {
 
     private const val TAG = "ModelDownloader"
 
-    /** 模型文件清单：文件名 → 候选下载 URL（按顺序试，第一个失败换下一个）。 */
+    /** 识别模型文件清单：文件名 → 候选下载 URL（按顺序试，第一个失败换下一个）。 */
     val FILES: List<Pair<String, List<String>>> = listOf(
         "model.int8.onnx" to listOf(
             "https://modelscope.cn/models/pengzhendong/sherpa-onnx-paraformer-trilingual-zh-cantonese-en/resolve/master/model.int8.onnx",
@@ -35,14 +39,39 @@ object ModelDownloader {
         ),
     )
 
+    /** 标点模型清单：CT-Transformer zh-en int8（约 72MB）。ModelScope 镜像优先（国内可达，与识别模型同一策略） */
+    val PUNCT_FILES: List<Pair<String, List<String>>> = listOf(
+        "model.int8.onnx" to listOf(
+            "https://modelscope.cn/models/ranger810/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8/resolve/master/model.int8.onnx",
+            "https://huggingface.co/ranger810/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8/resolve/main/model.int8.onnx",
+            "https://huggingface.co/lorneluo/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8/resolve/main/model.int8.onnx",
+        ),
+    )
+
     /** 模型显示名（settings 页展示）。 */
     const val DISPLAY_NAME = "sherpa-onnx Paraformer (trilingual zh/cantonese/en, int8)"
 
+    /** 标点模型显示名。 */
+    const val PUNCT_DISPLAY_NAME = "offlinePunctuation (CT-Transformer zh/en, int8)"
+
     fun dir(ctx: Context): File = File(ctx.filesDir, "paraformer").also { it.mkdirs() }
+
+    /** 标点模型目录：filesDir/punct/ */
+    fun punctDir(ctx: Context): File = File(ctx.filesDir, "punct").also { it.mkdirs() }
 
     /** 模型是否已就绪。 */
     fun ready(ctx: Context): Boolean = FILES.all { (name, _) ->
         File(dir(ctx), name).length() > 0
+    }
+
+    /** 标点模型是否已下载（下载了才可能启用）。 */
+    fun punctReady(ctx: Context): Boolean = PUNCT_FILES.all { (name, _) ->
+        File(punctDir(ctx), name).length() > 0
+    }
+
+    /** 删掉标点模型文件（回到"未下载"状态）。 */
+    fun punctDelete(ctx: Context) {
+        punctDir(ctx).listFiles()?.forEach { it.delete() }
     }
 
     /**
@@ -52,10 +81,15 @@ object ModelDownloader {
      * 混进去会让分母变成 176MB+116KB，百分比提前到 100%、进度条显示 `176.6MB / 116KB`。
      * 统一按远端大小算，分母才是"完整模型多大"。
      */
-    suspend fun totalSize(ctx: Context): Long = withContext(Dispatchers.IO) {
+    suspend fun totalSize(ctx: Context): Long = withContext(Dispatchers.IO) { totalSize(FILES) }
+
+    /** 标点模型总大小（字节）。 */
+    suspend fun punctTotalSize(ctx: Context): Long = withContext(Dispatchers.IO) { totalSize(PUNCT_FILES) }
+
+    private fun totalSize(files: List<Pair<String, List<String>>>): Long {
         var sum = 0L
-        for ((_, urls) in FILES) sum += remoteLength(urls)
-        sum
+        for ((_, urls) in files) sum += remoteLength(urls)
+        return sum
     }
 
     /**
@@ -91,7 +125,7 @@ object ModelDownloader {
     }
 
     /**
-     * 下载模型。已下好则直接回调 onDone。
+     * 下载识别模型。已下好则直接回调 onDone。
      * onProgress(downloaded, total)：累计字节数。
      */
     suspend fun download(
@@ -99,16 +133,33 @@ object ModelDownloader {
         onProgress: (downloaded: Long, total: Long) -> Unit,
         onDone: () -> Unit,
         onError: (String) -> Unit,
+    ) = downloadInto(ctx, dir(ctx), FILES, onProgress, onDone, onError)
+
+    /** 下载标点模型（用户点了设置页的下载才调）。 */
+    suspend fun punctDownload(
+        ctx: Context,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        onDone: () -> Unit,
+        onError: (String) -> Unit,
+    ) = downloadInto(ctx, punctDir(ctx), PUNCT_FILES, onProgress, onDone, onError)
+
+    private suspend fun downloadInto(
+        ctx: Context,
+        targetDir: File,
+        files: List<Pair<String, List<String>>>,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        onDone: () -> Unit,
+        onError: (String) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        if (ready(ctx)) {
+        if (files.all { (name, _) -> File(targetDir, name).length() > 0 }) {
             onDone()
             return@withContext
         }
-        val total = totalSize(ctx)
+        val total = totalSize(files)
         var done = 0L
         try {
-            for ((name, urls) in FILES) {
-                val target = File(dir(ctx), name)
+            for ((name, urls) in files) {
+                val target = File(targetDir, name)
                 if (target.length() > 0) {
                     // 已下好：按远端大小计入（与 total 同一口径）
                     val remote = remoteLength(urls)
@@ -121,7 +172,7 @@ object ModelDownloader {
                 var fetched = false
                 for (url in urls) {
                     try {
-                        val got = fetchOne(ctx, name, url) { bytes ->
+                        val got = fetchOne(targetDir, name, url) { bytes ->
                             onProgress(done + bytes, total)
                         }
                         done += got
@@ -176,13 +227,13 @@ object ModelDownloader {
      * 返回该文件的总字节数；onProgress 回调传入**该文件已下字节**。
      */
     private fun fetchOne(
-        ctx: Context,
+        targetDir: File,
         name: String,
         url: String,
         onProgress: (Long) -> Unit,
     ): Long {
-        val target = File(dir(ctx), name)
-        val part = File(dir(ctx), "$name.part")
+        val target = File(targetDir, name)
+        val part = File(targetDir, "$name.part")
         val already = if (part.exists()) part.length() else 0L
         // ⚠ 手动跟随重定向：HttpURLConnection 的自动重定向**不保留自定义 Range 头**
         //   → 续传会失效（每次从头下）。ModelScope/HF 都是 302 到 CDN，必须手动跟。

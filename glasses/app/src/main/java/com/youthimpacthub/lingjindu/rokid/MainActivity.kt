@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -54,6 +55,8 @@ class MainActivity : ComponentActivity() {
     private var keepOn by mutableStateOf(false)
     /** chat 页消息（带 id，用于向手机要更早的一页） */
     private var lines by mutableStateOf<List<ChatMsg>>(emptyList())
+    /** 当前会话的上下文 token（手机端随回复帧/历史帧带过来；0 = 不显示） */
+    private var ctxTokens by mutableStateOf(0)
     private var notice by mutableStateOf("")
     private var waiting by mutableStateOf(false)        // 等手机/LLM 回复 → 标题右侧转圈
     private var hasEarlier by mutableStateOf(false)     // 还有更早的历史可要
@@ -111,16 +114,20 @@ class MainActivity : ComponentActivity() {
                     if (!link.requestHistory(0L)) chatAgent = ""   // 没发出去 → 下次连上重来
                 }
             },
-            onText = { t, mine, id, ts ->
+            onText = { t, mine, id, ts, ctx ->
                 // agent 的回复（mine=false）才结束等待；指令回显只是"手机收到了"
                 prependCount = 0        // 新消息追加在尾部，不用再补位置偏移
                 if (lines.none { it.id == id && id > 0 }) lines = lines + ChatMsg(id, t, mine, ts)
                 History.save(this, lines)          // 持久化：重启后 home 的「问」还在
                 page = "chat"; notice = ""
-                if (!mine) waiting = false
+                if (!mine) {
+                    waiting = false
+                    if (ctx > 0) ctxTokens = ctx
+                }
             },
-            onHistory = { items, more ->
+            onHistory = { items, more, ctx ->
                 val fresh = items.map { ChatMsg(it.id, it.text, it.mine, it.ts) }
+                ctxTokens = ctx
                 if (historyReplace) {
                     // 首次向手机要最新一页 → 直接作为窗口（本地缓存是兜底，手机才是真源）
                     historyReplace = false
@@ -178,10 +185,13 @@ class MainActivity : ComponentActivity() {
         link.start()
 
         setContent {
+            // 页面变了就重算常亮标志（chat 页永不熄屏，其余按「保持长亮」设置）
+            LaunchedEffect(page, keepOn) { applyKeepScreenOn() }
             when (page) {
                 "chat" -> ChatScreen(
                     lines = lines,
                     agentName = linkState.agentName,
+                    ctxTokens = ctxTokens,
                     notice = notice,
                     waiting = waiting,
                     scrollCmd = scrollCmd,
@@ -236,6 +246,7 @@ class MainActivity : ComponentActivity() {
         prependCount = 0
         hasEarlier = false
         lines = emptyList()
+        ctxTokens = 0
         History.save(this, lines)
     }
 
@@ -266,9 +277,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 按开关设置窗口的常亮标志：开 = 常亮；关 = 交给系统息屏策略。 */
+    /**
+     * 按开关设置窗口的常亮标志：开 = 常亮；关 = 交给系统息屏策略。
+     * **chat 页例外**：聊天记录页永远不自动熄屏（优先级高于「保持长亮」设置项）。
+     */
     private fun applyKeepScreenOn() {
-        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (keepOn || page == "chat") window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 

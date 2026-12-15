@@ -198,14 +198,6 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                 )
             }
         }
-        if (state.sending) {
-            Text(
-                t("chat.sending", state.lang),
-                color = p.muted,
-                fontSize = 12.sp,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 152.u()),
-            )
-        }
     }
 }
 
@@ -354,6 +346,7 @@ fun AgentPage(state: AppState) {
     var pageAt by remember { mutableStateOf(Offset.Zero) }   // 本页左上角（窗口坐标）
     var editing by remember { mutableStateOf<Agent?>(null) }
     var deleting by remember { mutableStateOf<Agent?>(null) }
+    var clearing by remember { mutableStateOf<Agent?>(null) }
 
     BoxWithConstraints(
         Modifier.fillMaxSize().onGloballyPositioned { pageAt = it.positionInWindow() },
@@ -382,7 +375,7 @@ fun AgentPage(state: AppState) {
         // 长按菜单：Popup 按窗口坐标贴在手指上（DropdownMenu 只会挂在卡片锚点下方 = 卡片左下角）
         menuFor?.let { a ->
             val w = 168.u()
-            val h = 150.u()          // 3 项菜单的估算高，只用来把菜单夹在屏内
+            val h = 200.u()          // 4 项菜单的估算高，只用来把菜单夹在屏内
             // Popup 的 offset 是相对**父布局**的，不是窗口 → 先减掉本页原点
             val rel = menuAt - pageAt
             val dx = with(density) { rel.x.toDp() }
@@ -406,6 +399,10 @@ fun AgentPage(state: AppState) {
                     MenuRow(t("agent.menu.edit", state.lang), p.text) {
                         menuFor = null
                         editing = a
+                    }
+                    MenuRow(t("agent.menu.clearSessions", state.lang), p.text) {
+                        menuFor = null
+                        clearing = a
                     }
                     MenuRow(t("agent.menu.delete", state.lang), p.accentText) {
                         menuFor = null
@@ -438,6 +435,20 @@ fun AgentPage(state: AppState) {
                 state.deleteAgent(a.id)
                 deleting = null
                 state.toast = t("agent.deleted", state.lang)
+            },
+        )
+    }
+    clearing?.let { a ->
+        ConfirmDialogBox(
+            title = String.format(t("agent.clearConfirmTitle", state.lang), a.displayName),
+            body = t("agent.clearConfirmBody", state.lang),
+            confirmText = t("agent.menu.clearSessions", state.lang),
+            lang = state.lang,
+            onDismiss = { clearing = null },
+            onConfirm = {
+                state.clearAgentSessions(a.id)
+                clearing = null
+                state.toast = t("agent.sessionsCleared", state.lang)
             },
         )
     }
@@ -569,11 +580,22 @@ fun AgentCard(a: Agent, lang: Lang, onClick: () -> Unit, onLongClick: (Offset) -
             Text(a.intro, color = p.text, fontSize = 13.sp, maxLines = 3)
         }
         Spacer(Modifier.height(8.u()))
-        Text(
-            t("agent.key", lang) + " " + a.key.take(4) + "••••" + a.key.takeLast(4),
-            color = p.muted,
-            fontSize = 11.sp,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                t("agent.key", lang) + " " + a.key.take(4) + "••••" + a.key.takeLast(4),
+                color = p.muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                String.format(t("agent.stats", lang), fmtCtx(a.ctxTotal), fmtSize(a.diskBytes)),
+                color = p.muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -581,6 +603,7 @@ fun AgentCard(a: Agent, lang: Lang, onClick: () -> Unit, onLongClick: (Offset) -
 fun SettingsPage(state: AppState, scope: CoroutineScope) {
     val p = LocalPalette.current
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmClearAll by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(start = 30.u(), end = 30.u(), top = 10.u(), bottom = 140.u()),
@@ -647,6 +670,24 @@ fun SettingsPage(state: AppState, scope: CoroutineScope) {
 
         SettingCard(t("model.info", state.lang)) { ModelInfoSection(state, scope) }
 
+        SettingCard(t("punct.title", state.lang)) { PunctSection(state, scope) }
+
+        SettingCard(t("set.sessions", state.lang)) {
+            Text(
+                String.format(t("set.cacheUsage", state.lang), fmtSize(state.cacheBytes)),
+                color = p.muted,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(8.u()))
+            Text(
+                t("set.clearAllSessions", state.lang),
+                color = p.accentText,
+                fontSize = 13.sp,
+                modifier = Modifier.clickable { confirmClearAll = true }
+                    .padding(vertical = 6.u(), horizontal = 4.u()),
+            )
+        }
+
         SettingCard(t("set.about", state.lang)) {
             val ctx = LocalContext.current
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -668,6 +709,21 @@ fun SettingsPage(state: AppState, scope: CoroutineScope) {
                 )
             }
         }
+    }
+
+    if (confirmClearAll) {
+        ConfirmDialogBox(
+            title = t("set.clearAllConfirmTitle", state.lang),
+            body = t("set.clearAllConfirmBody", state.lang),
+            confirmText = t("set.clearAllSessions", state.lang),
+            lang = state.lang,
+            onDismiss = { confirmClearAll = false },
+            onConfirm = {
+                confirmClearAll = false
+                state.clearAllSessions()
+                state.toast = t("set.clearAllDone", state.lang)
+            },
+        )
     }
 
     if (confirmClear) {
@@ -777,6 +833,10 @@ fun ConfirmDialogBox(
     }
 }
 
+/** token 数 → 紧凑显示：17.1k / 850。 */
+internal fun fmtCtx(n: Int): String =
+    if (n >= 1000) String.format(Locale.US, "%.1fk", n / 1000.0) else n.toString()
+
 /** 字节数 → 人类可读（KB / MB）。 */
 internal fun fmtSize(bytes: Long): String =
     if (bytes >= 1024 * 1024) String.format(Locale.getDefault(), "%.1fMB", bytes / 1024.0 / 1024.0)
@@ -857,6 +917,81 @@ fun ModelProgressTrack(downloaded: Long, total: Long) {
                 Modifier.fillMaxWidth(pct / 100f).height(4.u())
                     .clip(RoundedCornerShape(2.u())).background(p.accent),
             )
+        }
+    }
+}
+
+/**
+ * 标点模型（可选，offlinePunctuation）：说明用途 + 用户点了才下载；
+ * 下载后默认启用，可「禁用」（保留模型）或「删除」（删文件、回到未下载）。
+ */
+@Composable
+private fun PunctSection(state: AppState, scope: CoroutineScope) {
+    val p = LocalPalette.current
+    Column {
+        Text(t("punct.desc", state.lang), color = p.muted, fontSize = 12.sp)
+        Spacer(Modifier.height(10.u()))
+        when {
+            state.punctDownloading -> {
+                val pct = if (state.punctTotal > 0)
+                    (state.punctDownloaded * 100 / state.punctTotal).toInt().coerceIn(0, 100) else 0
+                Text(
+                    t("punct.downloading", state.lang) + (if (state.punctTotal > 0) "  $pct%" else ""),
+                    color = p.muted, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.u()))
+                ModelProgressTrack(state.punctDownloaded, state.punctTotal)
+                if (state.punctDownloaded > 0 && state.punctTotal > 0) {
+                    Spacer(Modifier.height(4.u()))
+                    Text(
+                        fmtSize(state.punctDownloaded) + " / " + fmtSize(state.punctTotal),
+                        color = p.muted, fontSize = 10.sp,
+                    )
+                }
+            }
+            state.punctReady -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        Segmented(
+                            options = listOf(
+                                true to t("punct.enable", state.lang),
+                                false to t("punct.disable", state.lang),
+                            ),
+                            selected = !state.punctDisabled,
+                        ) { state.setPunctEnabled(it, scope) }
+                    }
+                    Spacer(Modifier.width(16.u()))
+                    Text(
+                        t("punct.delete", state.lang),
+                        color = p.accentText,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable { state.deletePunctModel(scope) }
+                            .padding(vertical = 4.u()),
+                    )
+                }
+                Spacer(Modifier.height(8.u()))
+                Text(
+                    t(if (state.punctDisabled) "punct.disabled" else "punct.enabled", state.lang),
+                    color = if (state.punctDisabled) p.muted else p.accent2,
+                    fontSize = 11.sp,
+                )
+            }
+            else -> {
+                if (state.punctError.isNotBlank()) {
+                    Text(
+                        t("punct.failed", state.lang) + tf(state.punctError, state.lang),
+                        color = p.accentText, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(4.u()))
+                }
+                Text(
+                    t(if (state.punctError.isNotBlank()) "model.retry" else "punct.download", state.lang),
+                    color = p.accent,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { state.ensurePunctModel(scope) }
+                        .padding(vertical = 4.u()),
+                )
+            }
         }
     }
 }

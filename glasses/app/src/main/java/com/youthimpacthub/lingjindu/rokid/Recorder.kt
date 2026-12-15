@@ -92,8 +92,7 @@ class Recorder(
         var spoke = false
         var frames = 0
         var reason = "用户停止"
-        // 关闭自动停录时上限放宽：用户说"一直录音不自动停"，
-        // 但仍留一个防内存爆的兜底（shortcut: 10 分钟，需要更久再调）
+        // 关闭自动停录时上限同样 5 分钟（两端一致的单次录音上限）
         val maxMs = if (autoStop) MAX_MS else MAX_MS_MANUAL
 
         try {
@@ -209,7 +208,7 @@ class Recorder(
         private const val CALIB_FRAMES = 10                 // 前 200ms 测环境噪音
         private const val SPEECH_RUN_FRAMES = 10            // 连续 200ms 有声才算开口
         private const val SILENCE_STOP_MS = 2000
-        private const val MAX_MS = 60000                    // shortcut: 单段上限，需要长录音再调大
-        private const val MAX_MS_MANUAL = 600000           // 关闭自动停录时的兜底上限（10 分钟）
+        private const val MAX_MS = 300000                    // 单次录音上限 5 分钟（与手机端一致）
+        private const val MAX_MS_MANUAL = 300000
     }
 }

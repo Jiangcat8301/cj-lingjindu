@@ -23,10 +23,10 @@ import java.util.UUID
 class Link(
     private val ctx: android.content.Context,
     private val onState: (State) -> Unit,
-    /** mine=true 是我说的（右对齐），false 是 agent 说的（左对齐） */
-    private val onText: (String, Boolean, Long, Long) -> Unit,
-    /** 一页更早的历史（旧→新）+ 是否还有更早的 */
-    private val onHistory: (List<Proto.HistItem>, Boolean) -> Unit,
+    /** mine=true 是我说的（右对齐），false 是 agent 说的（左对齐）；ctx = 该会话上下文 token（0 = 未知） */
+    private val onText: (String, Boolean, Long, Long, Int) -> Unit,
+    /** 一页更早的历史（旧→新）+ 是否还有更早的 + 该会话上下文 token */
+    private val onHistory: (List<Proto.HistItem>, Boolean, Int) -> Unit,
     /** 手机上已注册的智能体列表：id → 名字 */
     private val onAgents: (List<Pair<String, String>>) -> Unit,
     /** 手机端会话摘要列表（设置页"选择会话"用）+ 当前会话 id */
@@ -43,8 +43,10 @@ class Link(
         val justPaired: Boolean = false,
     )
 
-    private var out: DataOutputStream? = null
+    @Volatile private var out: DataOutputStream? = null
     private var nextRequestId = 1
+    /** 串行化整帧写出：sendWav 在后台线程写，其它帧在主线程写，交错会写坏帧 */
+    private val writeLock = Any()
     /** 当前活跃的连接（新连接顶掉旧的） */
     @Volatile private var oldSock: BluetoothSocket? = null
     /** 当前正在 handle 的 socket：旧连接收尾时只允许清自己那一代的状态 */
@@ -153,7 +155,7 @@ class Link(
                 .put("glassesVersion", BuildConfig.VERSION_NAME)
                 .put("deviceName", android.os.Build.MODEL)
             if (fresh != null) ack.put("token", fresh)      // 只在首次配对时下发
-            Proto.write(output, Proto.T_HELLO_ACK, 0, ack.toString().toByteArray())
+            sendFrame(output, Proto.T_HELLO_ACK, 0, ack.toString().toByteArray())
 
             onState(State(true, phoneVersion, phoneName, agentName,
                 if (fresh != null) "已配对 ${phoneName.ifBlank { "手机" }}" else "已连接 ${phoneName.ifBlank { "手机" }}",
@@ -164,11 +166,11 @@ class Link(
                 when (frame.type) {
                     Proto.T_TEXT -> {
                         val j = JSONObject(String(frame.payload, Charsets.UTF_8))
-                        onText(j.optString("t"), false, j.optLong("id"), j.optLong("ts"))
+                        onText(j.optString("t"), false, j.optLong("id"), j.optLong("ts"), j.optInt("ctx"))
                     }
                     Proto.T_TEXT_ME -> {
                         val j = JSONObject(String(frame.payload, Charsets.UTF_8))
-                        onText(j.optString("t"), true, j.optLong("id"), j.optLong("ts"))
+                        onText(j.optString("t"), true, j.optLong("id"), j.optLong("ts"), 0)
                     }
                     Proto.T_HISTORY -> {
                         val json = JSONObject(String(frame.payload, Charsets.UTF_8))
@@ -177,7 +179,7 @@ class Link(
                             val t = arr.getJSONArray(it)
                             Proto.HistItem(t.getLong(0), t.getString(1), t.getBoolean(2), t.optLong(3))
                         }
-                        onHistory(items, json.optBoolean("hasMore"))
+                        onHistory(items, json.optBoolean("hasMore"), json.optInt("ctx"))
                     }
                     Proto.T_AGENT_LIST -> {
                         val json = JSONObject(String(frame.payload, Charsets.UTF_8))
@@ -196,6 +198,7 @@ class Link(
                             Proto.SessionBrief(
                                 o.optString("id"), o.optString("last"),
                                 o.optLong("ts"), o.optInt("count"),
+                                o.optInt("ctx"),
                             )
                         }.filter { it.id.isNotBlank() }
                         onSessions(list, json.optString("current"))
@@ -215,11 +218,16 @@ class Link(
         }
     }
 
+    /** 整帧写出（互斥）：所有业务帧都走这里，别直接调 Proto.write */
+    private fun sendFrame(o: DataOutputStream, type: Int, requestId: Int, payload: ByteArray) {
+        synchronized(writeLock) { Proto.write(o, type, requestId, payload) }
+    }
+
     /** 要更早的一页历史：before = 手上最早那条消息的 id（0 = 从最新开始）。 */
     fun requestHistory(before: Long): Boolean {
         val o = out ?: return false
         return try {
-            Proto.write(o, Proto.T_HISTORY_REQ, 0,
+            sendFrame(o, Proto.T_HISTORY_REQ, 0,
                 JSONObject().put("before", before).toString().toByteArray(Charsets.UTF_8))
             true
         } catch (t: Throwable) {
@@ -230,26 +238,33 @@ class Link(
         }
     }
 
-    /** 发一段录音给手机；返回 requestId（手机回的 TEXT 会带同一个 id）。 */
+    /**
+     * 发一段录音给手机；返回 requestId（手机回的 TEXT 会带同一个 id）。
+     *
+     * 大帧写 RFCOMM 要十几秒（40s 录音 ≈ 2.7MB），**不能在主线程写** ——
+     * 主线程被 write 卡住 >5s 会触发 ANR（16:28 的 ANR 栈就是 sendWav → Proto.write）。
+     */
     fun sendWav(wav: ByteArray): Int {
         val o = out ?: return -1
         val id = nextRequestId++
-        return try {
-            Proto.write(o, Proto.T_WAV, id, wav)
-            id
-        } catch (t: Throwable) {
-            Log.w(TAG, "sendWav: $t")
-            out = null
-            connected = false
-            -1
-        }
+        Thread({
+            try {
+                sendFrame(o, Proto.T_WAV, id, wav)
+            } catch (t: Throwable) {
+                Log.w(TAG, "sendWav: $t")
+                out = null
+                connected = false
+                onState(State(message = "发送失败：${t.message ?: "蓝牙断开"}"))
+            }
+        }, "wav-send").start()
+        return id
     }
 
     /** 问手机："你上有哪些已注册的智能体？"（设置页用） */
     fun requestAgents(): Boolean {
         val o = out ?: return false
         return try {
-            Proto.write(o, Proto.T_AGENT_LIST_REQ, 0, ByteArray(0))
+            sendFrame(o, Proto.T_AGENT_LIST_REQ, 0, ByteArray(0))
             true
         } catch (t: Throwable) {
             Log.w(TAG, "requestAgents: $t")
@@ -262,7 +277,7 @@ class Link(
     fun setAgent(id: String): Boolean {
         val o = out ?: return false
         return try {
-            Proto.write(o, Proto.T_SET_AGENT, 0,
+            sendFrame(o, Proto.T_SET_AGENT, 0,
                 JSONObject().put("id", id).toString().toByteArray(Charsets.UTF_8))
             true
         } catch (t: Throwable) {
@@ -276,7 +291,7 @@ class Link(
     fun unpair(): Boolean {
         val o = out ?: return false
         return try {
-            Proto.write(o, Proto.T_UNPAIR, 0, ByteArray(0))
+            sendFrame(o, Proto.T_UNPAIR, 0, ByteArray(0))
             true
         } catch (t: Throwable) {
             Log.w(TAG, "unpair: $t")
@@ -289,7 +304,7 @@ class Link(
     fun requestSessions(): Boolean {
         val o = out ?: return false
         return try {
-            Proto.write(o, Proto.T_SESSION_LIST_REQ, 0, ByteArray(0))
+            sendFrame(o, Proto.T_SESSION_LIST_REQ, 0, ByteArray(0))
             true
         } catch (t: Throwable) {
             Log.w(TAG, "requestSessions: $t")
@@ -302,7 +317,7 @@ class Link(
     fun setSession(id: String): Boolean {
         val o = out ?: return false
         return try {
-            Proto.write(o, Proto.T_SET_SESSION, 0,
+            sendFrame(o, Proto.T_SET_SESSION, 0,
                 JSONObject().put("id", id).toString().toByteArray(Charsets.UTF_8))
             true
         } catch (t: Throwable) {

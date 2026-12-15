@@ -246,24 +246,25 @@ class Link(
         Proto.T_HISTORY_REQ, 0, JSONObject().put("before", before).toString().toByteArray(Charsets.UTF_8)
     )
 
-    /** agent 回复（眼镜端左对齐）。载荷 = {"id":消息id,"t":文本,"ts":毫秒} */
-    fun sendText(text: String, requestId: Int, msgId: Long = 0L, ts: Long = 0L): Boolean =
-        sendFrame(Proto.T_TEXT, requestId, textPayload(msgId, text, ts))
+    /** agent 回复（眼镜端左对齐）。载荷 = {"id":消息id,"t":文本,"ts":毫秒,"ctx":上下文token} */
+    fun sendText(text: String, requestId: Int, msgId: Long = 0L, ts: Long = 0L, ctx: Int = 0): Boolean =
+        sendFrame(Proto.T_TEXT, requestId, textPayload(msgId, text, ts, ctx))
 
     /** 用户指令本身（眼镜端右对齐显示） */
     fun sendMine(text: String, requestId: Int, msgId: Long = 0L, ts: Long = 0L): Boolean =
         sendFrame(Proto.T_TEXT_ME, requestId, textPayload(msgId, text, ts))
 
-    private fun textPayload(msgId: Long, text: String, ts: Long): ByteArray =
-        JSONObject().put("id", msgId).put("t", text).put("ts", ts).toString().toByteArray(Charsets.UTF_8)
+    private fun textPayload(msgId: Long, text: String, ts: Long, ctx: Int = 0): ByteArray =
+        JSONObject().put("id", msgId).put("t", text).put("ts", ts).put("ctx", ctx)
+            .toString().toByteArray(Charsets.UTF_8)
 
-    /** 一页历史：items = [[id, 文本, 是不是我说的, ts], ...]（旧→新），hasMore = 还有更早的没有 */
-    fun sendHistory(items: List<Proto.HistItem>, hasMore: Boolean): Boolean {
+    /** 一页历史：items = [[id, 文本, 是不是我说的, ts], ...]（旧→新），hasMore = 还有更早的没有；ctx = 该会话上下文 token */
+    fun sendHistory(items: List<Proto.HistItem>, hasMore: Boolean, ctx: Int = 0): Boolean {
         val arr = org.json.JSONArray()
         items.forEach { h ->
             arr.put(org.json.JSONArray().put(h.id).put(h.text).put(h.mine).put(h.ts))
         }
-        val payload = JSONObject().put("items", arr).put("hasMore", hasMore).toString()
+        val payload = JSONObject().put("items", arr).put("hasMore", hasMore).put("ctx", ctx).toString()
         return sendFrame(Proto.T_HISTORY, 0, payload.toByteArray(Charsets.UTF_8))
     }
 
@@ -272,7 +273,7 @@ class Link(
         val arr = org.json.JSONArray()
         sessions.forEach { s ->
             arr.put(org.json.JSONObject()
-                .put("id", s.id).put("last", s.last).put("ts", s.ts).put("count", s.count))
+                .put("id", s.id).put("last", s.last).put("ts", s.ts).put("count", s.count).put("ctx", s.ctx))
         }
         val payload = JSONObject().put("sessions", arr).put("current", current).toString()
         return sendFrame(Proto.T_SESSION_LIST, 0, payload.toByteArray(Charsets.UTF_8))

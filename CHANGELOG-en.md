@@ -7,9 +7,89 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **v0.1.1** (both apps use `versionName` `0.1.1`; `versionCode` is 4 for the glasses app and 3 for the phone app).
+The current version is **v0.1.3** (both apps use `versionName` `0.1.3` and `versionCode` 5; the glasses app moved up from `0.1.1` / `vc 4`, the phone app from `vc 4` to `vc 5`). The latest published release is v0.1.1; this version is about to be published.
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [v0.1.3] — 2026-12-15
+
+Work since v0.1.1: both apps now share `versionName` `0.1.3` with `versionCode` bumped individually (glasses 4 → 5, phone 4 → 5).
+
+### Added — Phone app
+
+- **The send path now goes through the API server's `/v1/runs`**: `Net.runStart()` submits a run
+  (the server answers 202 Accepted), `Net.runEvents()` reads the SSE event stream
+  (`message.delta` / `run.completed` / `run.cancelled`) until the outcome is known; `AppState.send()`
+  opens a run instead of doing one `chat/completions` call.
+- **"A new instruction drops the previous turn" (plan A)**: while the previous turn is still running,
+  `Net.runStop()` calls `POST /v1/runs/{id}/stop`, the old event stream returns `run.cancelled` → nothing
+  is stored (that `send()` returns 0), and a new run starts. The stopped `send()` no longer touches state
+  or writes an error when it returns (generation guard `sendGen`).
+- Temporary debug entry point:
+  `adb shell am start -n com.youthimpacthub.lingjindu.mobile/.MainActivity --es debug_text "text"`
+  sends text straight through `send()` (fresh session; `--es debug_keep 1` stays in the current session);
+  this needed `onNewIntent` in `MainActivity` and `launchMode="singleTop"` in the manifest.
+- **Current session context tokens in the chat header**: the latest turn's `usage.prompt_tokens`
+  (for runs it is `run.completed.usage.input_tokens`; the fallback `chat/completions` path uses
+  `usage.prompt_tokens`) is stored in `session.ctx_tokens` (DB v2→v3 migration). The phone shows
+  `上下文 17.3k` on the right of the nav bar (left of the button), hidden on an empty session; the value is
+  forwarded to the glasses in the `ctx` field of the T_TEXT / T_HISTORY payloads.
+- **Optional ASR punctuation model (offlinePunctuation)**: a new "Punctuation model" card below the ASR model
+  card explains the feature and downloads the CT-Transformer zh-en int8 model (~72MB) from ModelScope
+  (ranger810 mirror) into `filesDir/punct/` only when the user taps download; once downloaded it is enabled,
+  and recognized text goes through `OfflinePunctuation.addPunctuation` before being sent. The card offers an
+  Enable/Disable segmented switch and Delete: disabling calls `Punctuator.release()` immediately (engine
+  unloaded from memory, model kept), enabling reloads it in the background; Delete unloads and removes the
+  file, back to not downloaded. Without the model / when disabled / on any error the text is returned unchanged.
+- **Session list (phone drawer)**: each session card gets its own Delete button (with a confirmation dialog;
+  deleting the current session starts a new one) and shows the session's total ctx (`上下文 17.3k`) at the
+  bottom; the glasses Settings → Sessions list also shows `17k ctx · 共x条对话` per row.
+- **Phone agent long-press menu: Clear session cache**: after confirmation it deletes that agent's local
+  SQLite sessions/messages (agent info kept); if the agent is the active one, the chat page switches to a new session.
+- **Phone settings: new Session cache card above About**: "Clear all session cache" (with confirmation)
+  deletes every local session/message row (agents kept) and starts a new session.
+- **Phone storage/context usage display**: the API Key row at the bottom of each agent card shows that
+  agent's total ctx across all sessions plus local storage usage on the right; each session card shows
+  its ctx and storage usage at the bottom right; the Settings "Session cache" card shows local storage usage.
+  (Storage usage = UTF-8 bytes of message content, inline image data-URL text included.)
+- **Phone chat-page center circular button icon is now a microphone** (other pages keep the chat-bubble icon).
+- **Single-recording limit unified to 5 minutes** (phone long-press recording / glasses recording, same limit
+  whether auto-stop is on or off); `Proto.MAX_PAYLOAD` 16MB → 24MB (5-minute stereo 16k WAV = 19.2MB).
+
+### Fixed — Phone app
+
+- `runStart` treated 202 as a failure (only 200/201 accepted) → the phone silently fell back to the old
+  `chat/completions` path, so `/v1/runs` was never actually used. Any 2xx is accepted now.
+- The request sends an empty `model` (use the profile default): passing the agent name makes the upstream
+  gateway answer `model not authorized` (403), which Hermes surfaces as "API key rejected / Your request
+  was not processed".
+- **After a network switch the unreachable LAN address was still tried first**: `registerDefaultNetworkCallback`
+  clears the probe cache `lanProbe` (now a `ConcurrentHashMap`) on `onAvailable` / `onLost`; `Net.health()`
+  uses its own 2s connect timeout (business requests stay at 8s); the manifest adds `ACCESS_NETWORK_STATE`.
+
+### Changed — Phone app
+
+- The "sending" animation moved to the right of the agent name in the chat header (a spinning arc); the
+  separate "sending…" text at the bottom of the page is gone.
+- The chat page title on the left is now the active agent's display name (alias first) instead of "Chat";
+  the small duplicate agent name on the right is gone (only the sending indicator and context tokens remain).
+- The glasses only echo a reply whose id matches (`replyId > 0`); a turn stopped by a newer instruction is
+  no longer echoed (the old `messages.lastOrNull()` lookup is gone).
+
+### Fixed — Glasses app
+
+- **Session list shows the current total ctx**: the T_SESSION_LIST payload now carries `ctx` per session
+  (`session.ctx_tokens`), and Settings → Sessions renders `17k ctx · 共x条对话` per row.
+- **The app exited after a long (≥30s) voice recording**: not memory — the glasses main thread wrote the
+  whole WAV frame synchronously (`MainActivity.onDone` → `Link.sendWav` → `Proto.write`, ~2.7MB over
+  RFCOMM, 12–15s measured) and tripped a 5s input-dispatch ANR (`dumpsys dropbox --print data_app_anr`
+  shows the main thread stuck in `sendWav`). `sendWav` now writes on a background thread and every frame
+  write is serialized with `writeLock`; recording completion switches to chat immediately.
+- **The chat page never turns off automatically**: `applyKeepScreenOn()` is now `keepOn || page == "chat"`,
+  regardless of the "keep screen on" setting; `LaunchedEffect(page, keepOn)` recomputes the flag when the
+  page changes.
+- **Current session context tokens in the chat header**: `17k ctx` right of the agent name (from the `ctx`
+  field the phone forwards on T_TEXT / T_HISTORY); reset on session switch / agent switch / clear chat.
 
 ## [v0.1.1] — 2026-12-14
 
@@ -215,6 +295,6 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
-[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.1.1...HEAD
+[v0.1.3]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0
 [v0.1.1]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1

@@ -19,6 +19,10 @@ data class Agent(
     val alias: String = "",
     /** 用户写的说明；可空 */
     val note: String = "",
+    /** 该 agent 所有会话的当前总 ctx（= sum(session.ctx_tokens)） */
+    val ctxTotal: Int = 0,
+    /** 该 agent 占用本地存储的字节数（消息内容字节，含内联图片 data URL 文本） */
+    val diskBytes: Long = 0,
 ) {
     /** 显示名：有 alias 用 alias */
     val displayName: String get() = alias.ifBlank { name }
@@ -35,6 +39,10 @@ data class Session(
     val agentId: String,
     val updatedAt: Long,
     val preview: String,
+    /** 该会话最近一轮的上下文 token 数（= 当前总 ctx）；0 = 未知 */
+    val ctx: Int = 0,
+    /** 该会话占用本地存储的字节数（消息内容字节，含内联图片 data URL 文本） */
+    val bytes: Long = 0,
 )
 
 data class Msg(val id: Long, val role: String, val content: String, val ts: Long)
@@ -43,7 +51,7 @@ data class Msg(val id: Long, val role: String, val content: String, val ts: Long
  * 会话与智能体落 SQLite（Android 11 = SQLite 3.22：没有 UPSERT / 窗口函数 / STRICT）。
  * 时间显示方式、5 分钟分批复盘是渲染层偏好，存在 DataStore，不进这里。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -57,7 +65,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
         )
         db.execSQL(
             "CREATE TABLE session(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, " +
-                "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+                "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, " +
+                // 最近一轮响应的 usage.prompt_tokens（= 当前上下文长度）
+                "ctx_tokens INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL(
             "CREATE TABLE message(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, " +
@@ -76,6 +86,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
             db.execSQL("ALTER TABLE agent ADD COLUMN note TEXT NOT NULL DEFAULT ''")
             db.execSQL("UPDATE agent SET base_lan = base WHERE base_lan = ''")
         }
+        if (oldVersion < 3) {
+            // 2026-12-14：会话的上下文 token 数（chat 页顶部显示）
+            db.execSQL("ALTER TABLE session ADD COLUMN ctx_tokens INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun agentRow(c: android.database.Cursor) = Agent(
@@ -83,10 +97,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
         key = c.getString(3), intro = c.getString(4), active = c.getInt(5) == 1,
         baseLan = c.getString(6), baseWan = c.getString(7),
         alias = c.getString(8), note = c.getString(9),
+        ctxTotal = c.getInt(10), diskBytes = c.getLong(11),
     )
 
     private val AGENT_COLS =
-        "id,name,base,api_key,intro,is_activated,base_lan,base_wan,alias,note"
+        "id,name,base,api_key,intro,is_activated,base_lan,base_wan,alias,note," +
+            "(SELECT IFNULL(SUM(s.ctx_tokens),0) FROM session s WHERE s.agent_id=agent.id)," +
+            "(SELECT IFNULL(SUM(LENGTH(CAST(m.content AS BLOB))),0) FROM message m " +
+            "JOIN session s ON s.id=m.session_id WHERE s.agent_id=agent.id)"
 
     fun agents(): List<Agent> = readableDatabase.rawQuery(
         "SELECT $AGENT_COLS FROM agent ORDER BY is_activated DESC, created_at DESC",
@@ -154,32 +172,49 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
 
     fun sessions(agentId: String): List<Session> = readableDatabase.rawQuery(
         "SELECT s.id, s.agent_id, s.updated_at, " +
-            "IFNULL((SELECT content FROM message WHERE session_id=s.id ORDER BY id DESC LIMIT 1),'') " +
+            "IFNULL((SELECT content FROM message WHERE session_id=s.id ORDER BY id DESC LIMIT 1),''), " +
+            "s.ctx_tokens, " +
+            "IFNULL((SELECT SUM(LENGTH(CAST(m.content AS BLOB))) FROM message m WHERE m.session_id=s.id),0) " +
             "FROM session s WHERE s.agent_id=? ORDER BY s.updated_at DESC",
         arrayOf(agentId),
     ).use { c ->
-        buildList { while (c.moveToNext()) add(Session(c.getString(0), c.getString(1), c.getLong(2), c.getString(3))) }
+        buildList {
+            while (c.moveToNext()) {
+                add(Session(c.getString(0), c.getString(1), c.getLong(2), c.getString(3), c.getInt(4), c.getLong(5)))
+            }
+        }
     }
 
     /**
      * 会话摘要（眼镜端设置页"选择会话"用）：
-     * id / 最后一条发给 agent 的指令 / 最后发送时间 / 该会话消息总条数。
-     *
-     * 「最后一条发给 agent 的指令」= 最后一条 role='user' 的消息；
-     * 「最后发送时间」= 该会话最后一条消息的 ts（用户发的指令算发送）。
+     * id / 最后一条发给 agent 的指令 / 最后发送时间 / 该会话消息总条数 / 当前总 ctx。
      */
     fun sessionBriefs(agentId: String, limit: Int = 10): List<Proto.SessionBrief> = readableDatabase.rawQuery(
         "SELECT s.id, " +
             "IFNULL((SELECT content FROM message m WHERE m.session_id=s.id AND m.role='user' ORDER BY m.id DESC LIMIT 1),''), " +
             "IFNULL((SELECT MAX(ts) FROM message m WHERE m.session_id=s.id), s.updated_at), " +
-            "(SELECT COUNT(*) FROM message m WHERE m.session_id=s.id) " +
+            "(SELECT COUNT(*) FROM message m WHERE m.session_id=s.id), " +
+            "s.ctx_tokens " +
             "FROM session s WHERE s.agent_id=? ORDER BY s.updated_at DESC LIMIT ?",
         arrayOf(agentId, limit.toString()),
     ).use { c ->
         buildList {
             while (c.moveToNext()) {
-                add(Proto.SessionBrief(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3)))
+                add(Proto.SessionBrief(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3), c.getInt(4)))
             }
+        }
+    }
+
+    /** 删除一条会话及其消息（session 行 + message 行）。 */
+    fun deleteSession(id: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM message WHERE session_id=?", arrayOf<Any>(id))
+            db.execSQL("DELETE FROM session WHERE id=?", arrayOf<Any>(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -190,6 +225,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
             arrayOf<Any>(id, agentId, now, now),
         )
     }
+
+    /** 该会话最近一轮的上下文 token 数（0 = 还没收到过回复）。 */
+    fun sessionCtx(id: String): Int = readableDatabase.rawQuery(
+        "SELECT ctx_tokens FROM session WHERE id=?", arrayOf(id),
+    ).use { c -> if (c.moveToNext()) c.getInt(0) else 0 }
+
+    fun setSessionCtx(id: String, n: Int) =
+        writableDatabase.execSQL("UPDATE session SET ctx_tokens=? WHERE id=?", arrayOf<Any>(n, id))
 
     /** 返回新消息的 id（眼镜端分页要靠 id 定位"更早的一页"） */
     fun addMessage(sessionId: String, role: String, content: String, ts: Long = System.currentTimeMillis()): Long {
@@ -213,10 +256,15 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
 
     /** 当前 agent 的消息条数与内容总字节数（设置页展示用）。 */
     fun stats(agentId: String): Pair<Int, Long> = readableDatabase.rawQuery(
-        "SELECT COUNT(*), IFNULL(SUM(LENGTH(m.content)),0) FROM message m " +
+        "SELECT COUNT(*), IFNULL(SUM(LENGTH(CAST(m.content AS BLOB))),0) FROM message m " +
             "JOIN session s ON s.id=m.session_id WHERE s.agent_id=?",
         arrayOf(agentId),
     ).use { c -> if (c.moveToNext()) c.getInt(0) to c.getLong(1) else 0 to 0L }
+
+    /** 本地全部会话消息占用的字节数（设置页「会话缓存」卡展示用）。 */
+    fun allBytes(): Long = readableDatabase.rawQuery(
+        "SELECT IFNULL(SUM(LENGTH(CAST(content AS BLOB))),0) FROM message", null,
+    ).use { c -> if (c.moveToNext()) c.getLong(0) else 0L }
 
     /** 清空某 agent 的全部历史消息（消息 + 它的会话）。 */
     fun clearMessages(agentId: String) {
@@ -228,6 +276,19 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 2) {
                 arrayOf<Any>(agentId),
             )
             db.execSQL("DELETE FROM session WHERE agent_id=?", arrayOf<Any>(agentId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 清空本地所有会话与消息（保留 agent 表）。 */
+    fun clearAllSessions() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM message")
+            db.execSQL("DELETE FROM session")
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

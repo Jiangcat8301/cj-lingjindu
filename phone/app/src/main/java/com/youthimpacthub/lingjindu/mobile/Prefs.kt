@@ -1,6 +1,7 @@
 package com.youthimpacthub.lingjindu.mobile
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -16,6 +17,7 @@ object Prefs {
     private val GLASSES_ADDR = stringPreferencesKey("glassesAddress")
     private val GLASSES_VER = stringPreferencesKey("glassesVersion")
     private val GLASSES_TOKEN = stringPreferencesKey("glassesToken")
+    private val PUNCT_DISABLED = booleanPreferencesKey("punctDisabled")
 
     /** 选定的眼镜端 MAC + 版本 + 配对 token（token 由眼镜端首次连接时下发）。 */
     suspend fun readGlasses(ctx: Context): Triple<String?, String, String> {
@@ -55,5 +57,13 @@ object Prefs {
 
     suspend fun setTheme(ctx: Context, theme: ThemeMode) {
         ctx.settings.edit { it[THEME] = ThemeMode.code(theme) }
+    }
+
+    /** 标点模型被用户禁用？（模型还在、只是不用；删掉模型靠文件判断，不走这里） */
+    suspend fun punctDisabled(ctx: Context): Boolean =
+        ctx.settings.data.first()[PUNCT_DISABLED] ?: false
+
+    suspend fun setPunctDisabled(ctx: Context, disabled: Boolean) {
+        ctx.settings.edit { it[PUNCT_DISABLED] = disabled }
     }
 }
