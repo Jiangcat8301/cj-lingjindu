@@ -20,17 +20,20 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 **灵津渡**把这条链路收成两台原生 App 加一条本地蓝牙通道：眼镜上单击镜腿说话，手机本地把语音转成文字、
 转手交给家里那台跑着 Hermes Agent 的电脑，回包再推回镜片上。全程不用 Rokid SDK、不用 AIUI、不依赖 GMS。
 
-> 🚀 **[v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1) 已发布** — 2026-12-14。详见 [CHANGELOG](./CHANGELOG.md)。
+> 🚀 **[v0.1.3](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3) 已发布** — 2026-12-15。详见 [CHANGELOG](./CHANGELOG.md)。
 >
-> 本版重新发布过一次：**切换智能体后 home / chat 页的聊天记录会跟着切到当前 agent**（App 版本号不变，
-> `versionCode` 眼镜 4 / 手机 3）。
+> 本版要点：眼镜端长语音（≥30s）莫名退出的 ANR 修复（`sendWav` 移出主线程）；两端单次录音上限统一 5 分钟；
+> 两端会话列表显示当前总 ctx（手机会话卡还显示本地存储占用）；手机端「删除会话 / 清除单个或全部智能体会话缓存」
+> 均带确认框，设置页「关于」上方新增「会话缓存」卡；chat 页中间大圆钮改话筒图标。
+> 两端 `versionName` `0.1.3` / `versionCode` 5（与 v0.1.1 协议兼容，可混装）。
 >
 > | 产物 | 平台 | 大小 | SHA-256 | 下载 |
 > | --- | --- | --- | --- | --- |
-> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `a6363cd068032227636faa3f8c8137f56c3c5b3515cf3f10abb66ef54b8393b2` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-glasses-v0.1.1.apk) |
-> | 手机端 App | Android 11+ (arm64-v8a) | 65.3 MB | `2ad24262a138df5b4488452e0b6efef9aac3bf809c539431888705bfcfbeb3e9` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-phone-v0.1.1.apk) |
+> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `69f7642d4dc6d2f2179936f12793c35cf6decda840318c5aa153dcf3eb00b964` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.3/lingjindu-glasses-v0.1.3.apk) |
+> | 手机端 App | Android 11+ (arm64-v8a) | 65.4 MB | `ac528c700f9129396cf38d068d1b0dc77cafa624051a010c252a1526b95816c8` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.3/lingjindu-phone-v0.1.3.apk) |
 >
-> 两个 APK 用**同一把签名密钥**（有效期 30 年），下载后直接安装即可，无需申请或配置任何签名；v0.1.0 仍在 [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0)。
+> 两个 APK 用**同一把签名密钥**（有效期 30 年），下载后直接安装即可，无需申请或配置任何签名；
+> v0.1.1 仍在 [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1)、v0.1.0 在 [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0)。
 
 > 一句话：**眼镜当输入输出，手机当中枢，你的 Hermes Agent 当大脑。**
 

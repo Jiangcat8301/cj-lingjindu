@@ -21,17 +21,21 @@ paths, and the glasses-side button interaction is heavily constrained. This proj
 glasses to speak, the phone transcribes it locally, hands it to the machine running your Hermes Agent, and pushes
 the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
-> 🚀 **[v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1) is out** — 2026-12-14. See [CHANGELOG](./CHANGELOG-en.md).
+> 🚀 **[v0.1.3](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3) is out** — 2026-12-15. See [CHANGELOG](./CHANGELOG-en.md).
 >
-> This version was re-published once: **switching agents now moves the home / chat pages to the current agent's
-> conversation** (the app version number is unchanged, `versionCode` glasses 4 / phone 3).
+> Highlights: fixes the glasses ANR that made long (≥30s) voice recordings kill the app (`sendWav` moved off the
+> main thread); single-recording limit unified at 5 minutes on both ends; both session lists show total ctx
+> (phone session cards also show local storage usage); phone delete-session / clear-agent-cache / clear-all-cache
+> actions all ask for confirmation, with a new "Session cache" card above About in Settings; chat center button
+> now shows a microphone icon. Both apps are `versionName` `0.1.3` / `versionCode` 5 (protocol-compatible with v0.1.1, mixable).
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `a6363cd068032227636faa3f8c8137f56c3c5b3515cf3f10abb66ef54b8393b2` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-glasses-v0.1.1.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | 65.3 MB | `2ad24262a138df5b4488452e0b6efef9aac3bf809c539431888705bfcfbeb3e9` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.1/lingjindu-phone-v0.1.1.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 17.3 MB | `69f7642d4dc6d2f2179936f12793c35cf6decda840318c5aa153dcf3eb00b964` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.3/lingjindu-glasses-v0.1.3.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | 65.4 MB | `ac528c700f9129396cf38d068d1b0dc77cafa624051a010c252a1526b95816c8` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.1.3/lingjindu-phone-v0.1.3.apk) |
 >
-> Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed. v0.1.0 is still at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
+> Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
+> v0.1.1 is still at [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1), v0.1.0 at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
 
 > In one line: **the glasses are input and output, the phone is the hub, your Hermes agent is the brain.**
 

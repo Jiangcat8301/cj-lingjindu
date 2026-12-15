@@ -7,7 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **v0.1.3** (both apps use `versionName` `0.1.3` and `versionCode` 5; the glasses app moved up from `0.1.1` / `vc 4`, the phone app from `vc 4` to `vc 5`). The latest published release is v0.1.1; this version is about to be published.
+The current version is **v0.1.3** (both apps use `versionName` `0.1.3` and `versionCode` 5; the glasses app moved up from `0.1.1` / `vc 4`, the phone app from `vc 4` to `vc 5`). The latest published release is v0.1.1; this version is v0.1.3.
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
 
