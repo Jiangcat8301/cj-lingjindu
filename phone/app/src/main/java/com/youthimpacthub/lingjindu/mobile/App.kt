@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -77,6 +79,9 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
 
 enum class Page { Chat, Agent, Settings }
 
@@ -115,6 +120,9 @@ class AppState(private val ctx: Context) {
     var timeMode by mutableStateOf(TimeMode.PerMsg)
         private set
     var theme by mutableStateOf(ThemeMode.System)
+        private set
+    /** 连接智能体方式：自动 / 仅局域网 / 仅外网（默认自动 = 原来的内网优先外网兜底） */
+    var netMode by mutableStateOf(NetMode.Auto)
         private set
     var page by mutableStateOf(Page.Chat)
 
@@ -196,6 +204,9 @@ class AppState(private val ctx: Context) {
     /** 正在探活 */
     var glassesProbing by mutableStateOf(false)
         private set
+    /** 眼镜端数据通道当前是否连着（Link 的 connected 状态映射） */
+    var glassesConnected by mutableStateOf(false)
+        private set
 
     /** 正在探活的设备 MAC；握手成功才落库 */
     private var pendingAddress: String? = null
@@ -207,6 +218,7 @@ class AppState(private val ctx: Context) {
     // 显式标注类型：lambda 里引用 link 会造成类型推断递归
     private val link: Link = Link(
         onState = { st ->
+            glassesConnected = st.connected
             if (st.connected) {
                 glassesVersion = st.glassesVersion
                 // 首次配对才有 newToken；沿用旧 token 时保持原值
@@ -264,6 +276,7 @@ class AppState(private val ctx: Context) {
             glassesVersion = ""
             glassesToken = ""
             glassesStatus = "glasses.unpaired"
+            glassesConnected = false
             link.close()
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                 Prefs.clearGlasses(ctx)
@@ -283,6 +296,7 @@ class AppState(private val ctx: Context) {
             val briefs = if (a == null) emptyList() else db.sessionBriefs(a.id, 10)
             link.sendSessions(briefs, sessionId ?: "")
         },
+        onPhoto = { _, bytes -> handleGlassesPhoto(bytes) },
     )
 
     /** 眼镜端 App 重启后 socket 会断，手机这边没有重连 → 断线后按已选设备自动重连。 */
@@ -364,7 +378,16 @@ class AppState(private val ctx: Context) {
         } else {
             db.messagesBefore(sid, before, count)
         }
-        val items = rows.map { m -> Proto.HistItem(m.id, m.content, m.role == "user", m.ts) }
+        val items = rows.map { m ->
+            var img = ""
+            if (m.imgPath.isNotBlank()) {
+                val f = FaceRecognizer.thumbFile(ctx, m.id)
+                if (f.exists()) {
+                    img = android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+                }
+            }
+            Proto.HistItem(m.id, m.content, m.role == "user", m.ts, img, m.faceResult)
+        }
         return items to hasMore
     }
 
@@ -416,6 +439,35 @@ class AppState(private val ctx: Context) {
         private set
     var punctError by mutableStateOf("")
         private set
+
+    /* ---------- 人脸识别模型（GhostFaceNets fp32，16.2MB；用户点了才下） ---------- */
+    var faceReady by mutableStateOf(false)
+        private set
+    var faceDownloading by mutableStateOf(false)
+        private set
+    var faceDownloaded by mutableStateOf(0L)
+        private set
+    var faceTotal by mutableStateOf(0L)
+        private set
+    var faceError by mutableStateOf("")
+        private set
+    @Volatile
+    private var faceCancel = false
+    private var photoReq = 100
+
+    /* ---------- 人脸库（手机本地缓存；电脑端为真源，按需同步） ---------- */
+    /** 本地库人数（按 person_id 去重） */
+    var faceCount by mutableStateOf(0)
+        private set
+    /** 上次同步成功时刻（ms）；0 = 还没同步过 */
+    var faceSyncAt by mutableStateOf(0L)
+        private set
+    /** 正在同步（按钮 disable + 进度指示） */
+    var faceSyncing by mutableStateOf(false)
+        private set
+    /** 上次同步拿到的电脑端 library_revision（增量同步的 since） */
+    @Volatile
+    private var faceSyncRev = 0
 
     /** 长按录音的手势方向：None=正常录音中，Up=已上滑（提示"进入确认模式"），Down=已下滑（提示"取消录音"）。 */
     var dragMode by mutableStateOf(VoiceDrag.None)
@@ -479,6 +531,7 @@ class AppState(private val ctx: Context) {
         timeMode = mode
         lang = l
         theme = th
+        netMode = Prefs.readNetMode(ctx)
         val (addr, ver, tok) = Prefs.readGlasses(ctx)
         glassesAddress = addr
         glassesVersion = ver
@@ -493,6 +546,13 @@ class AppState(private val ctx: Context) {
         // 标点模型：不自动下载，只读当前状态
         punctReady = ModelDownloader.punctReady(ctx)
         punctDisabled = Prefs.punctDisabled(ctx)
+        // 人脸识别模型：不自动下载，只读当前状态
+        faceReady = ModelDownloader.faceReady(ctx)
+        // 人脸库：人数 + 上次同步时间 / revision
+        faceCount = db.faceCount()
+        val (syncAt, syncRev) = Prefs.faceSync(ctx)
+        faceSyncAt = syncAt
+        faceSyncRev = syncRev
         // 眼镜端主动配对时连本机的配对端口（手机当 server）
         link.startPairServer { glassesAddr, token, gVersion ->
             // 回调在蓝牙线程 → 状态更新切回主线程
@@ -576,7 +636,9 @@ class AppState(private val ctx: Context) {
     /** 清空当前活跃 agent 的全部本地历史消息（会话与消息一起删）。 */
     fun clearHistory() {
         val a = active ?: return
+        val ids = db.imageIdsOfAgent(a.id)
         db.clearMessages(a.id)
+        FaceRecognizer.deleteFiles(ctx, ids)
         sessionId = null
         messages = emptyList()
         steps = emptyList()
@@ -585,7 +647,9 @@ class AppState(private val ctx: Context) {
 
     /** 清除某个 agent 的会话缓存（删本地 SQLite 的 session + message）；删的是当前激活 agent 时 chat 页切到新会话。 */
     fun clearAgentSessions(id: String) {
+        val ids = db.imageIdsOfAgent(id)
         db.clearMessages(id)
+        FaceRecognizer.deleteFiles(ctx, ids)
         if (id == active?.id) {
             newSessionPending = true
             messageOf(null)
@@ -596,7 +660,9 @@ class AppState(private val ctx: Context) {
     /** 删除一条会话；删的是 chat 页当前会话时自动切到新会话。 */
     fun deleteSession(id: String) {
         val cur = id == sessionId
+        val ids = db.imageIdsOfSession(id)
         db.deleteSession(id)
+        FaceRecognizer.deleteFiles(ctx, ids)
         if (cur) {
             newSessionPending = true
             messageOf(null)
@@ -606,7 +672,9 @@ class AppState(private val ctx: Context) {
 
     /** 清空本地所有会话缓存（保留 agent），chat 页开始新会话。 */
     fun clearAllSessions() {
+        val ids = db.allImageIds()
         db.clearAllSessions()
+        FaceRecognizer.deleteFiles(ctx, ids)
         newSessionPending = true
         sessionId = null
         messages = emptyList()
@@ -635,14 +703,16 @@ class AppState(private val ctx: Context) {
     }
 
     /**
-     * 这个 agent 的候选 base 列表（**内网优先，外网兜底**）。
-     *
-     * 排序由**发送前那一次探活**决定（不轮询）：内网通 → 内网在前；不通 → 外网在前。
+     * 这个 agent 的候选 base 列表。
+     * - 自动（默认）：**内网优先，外网兜底**，排序由发送前那一次探活决定（不轮询）；
+     * - 仅局域网 / 仅外网：只给选定的那个地址（只有一种地址的 agent 自动回落原逻辑）。
      * 内网地址一直留在库里，换回同一网络时下一次发送就能用上。
      */
     private suspend fun basesFor(a: Agent): List<String> {
         val lan = a.baseLan.ifBlank { a.base }
         val wan = a.baseWan
+        if (netMode == NetMode.Lan && lan.isNotBlank()) return listOf(lan)
+        if (netMode == NetMode.Wan && wan.isNotBlank()) return listOf(wan)
         if (lan.isBlank()) return listOf(wan)
         if (wan.isBlank()) return listOf(lan)
         return if (lanAlive(a, lan)) listOf(lan, wan) else listOf(wan, lan)
@@ -685,7 +755,9 @@ class AppState(private val ctx: Context) {
 
     /** 删除 agent（连同会话与消息）。 */
     fun deleteAgent(id: String) {
+        val ids = db.imageIdsOfAgent(id)
         db.deleteAgent(id)
+        FaceRecognizer.deleteFiles(ctx, ids)
         lanProbe.remove(id)
         agents = db.agents()
         active = agents.firstOrNull { it.active }
@@ -732,6 +804,12 @@ class AppState(private val ctx: Context) {
     fun setTheme(m: ThemeMode, scope: CoroutineScope) {
         theme = m
         scope.launch { Prefs.setTheme(ctx, m) }
+    }
+
+    fun setNetMode(m: NetMode, scope: CoroutineScope) {
+        netMode = m
+        lanProbe.clear()      // 选路缓存作废：换了方式要按新规则重新探活
+        scope.launch { Prefs.setNetMode(ctx, m) }
     }
 
     /**
@@ -820,6 +898,293 @@ class AppState(private val ctx: Context) {
         punctTotal = 0L
         punctError = ""
         scope.launch { Prefs.setPunctDisabled(ctx, false) }
+    }
+
+    /* ---------- 人脸识别：模型下载 / 图片消息 / 识别任务 ---------- */
+
+    /** 下载人脸识别模型（可取消：cancelFaceModel()）。 */
+    fun ensureFaceModel(scope: CoroutineScope) {
+        if (faceDownloading) return
+        if (ModelDownloader.faceReady(ctx)) { faceReady = true; return }
+        faceDownloading = true
+        faceError = ""
+        faceCancel = false
+        scope.launch {
+            try {
+                ModelDownloader.faceDownload(
+                    ctx = ctx,
+                    isCancelled = { faceCancel },
+                    onProgress = { d, t -> faceDownloaded = d; faceTotal = t },
+                    onDone = {
+                        faceReady = true
+                        faceDownloading = false
+                        faceCancel = false
+                    },
+                    onError = { msg -> faceError = msg; faceDownloading = false },
+                )
+            } catch (_: java.util.concurrent.CancellationException) {
+                faceDownloading = false
+            }
+        }
+    }
+
+    /** 取消下载（.part 保留，下次接着下）。 */
+    fun cancelFaceModel() {
+        faceCancel = true
+        faceDownloading = false
+    }
+
+    /** 删除人脸识别模型（回到未下载；释放 native 会话）。 */
+    fun deleteFaceModel() {
+        faceCancel = true
+        faceDownloading = false
+        FaceRecognizer.release()
+        ModelDownloader.faceDelete(ctx)
+        faceReady = false
+        faceDownloaded = 0L
+        faceTotal = 0L
+        faceError = ""
+    }
+
+    /** 让眼镜静默拍照（回传走 Link.onPhoto → handleGlassesPhoto）。 */
+    fun requestGlassesPhoto() {
+        if (!glassesConnected) { toast = t("face.glassesOff", lang); return }
+        if (link.sendTakePhoto(++photoReq)) toast = t("face.taking", lang)
+        else toast = t("face.photoFail", lang)
+    }
+
+    /** 相册选图入口。 */
+    fun addFaceImageUri(uri: android.net.Uri) {
+        if (active == null) { toast = t("voice.noAgent", lang); return }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val bmp = FaceRecognizer.decodeScaled(ctx, uri = uri, maxSide = 1600)
+            if (bmp == null) { ui { toast = t("face.imgFail", lang) }; return@launch }
+            insertFaceImage(bmp)
+        }
+    }
+
+    /** 相机拍照入口（系统相机写到 app 缓存文件）。 */
+    fun addFaceImageFile(file: java.io.File) {
+        if (active == null) { toast = t("voice.noAgent", lang); return }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val bmp = FaceRecognizer.decodeScaled(ctx, file = file, maxSide = 1600)
+            try { file.delete() } catch (_: Throwable) {}
+            if (bmp == null) { ui { toast = t("face.imgFail", lang) }; return@launch }
+            insertFaceImage(bmp)
+        }
+    }
+
+    /** 眼镜回传的照片（JPEG 字节）。 */
+    private fun handleGlassesPhoto(bytes: ByteArray) {
+        if (bytes.isEmpty()) { ui { toast = t("face.photoFail", lang) }; return }
+        if (active == null) { ui { toast = t("voice.noAgent", lang) }; return }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val tmp = java.io.File(ctx.cacheDir, "face_glasses.jpg")
+            try { tmp.writeBytes(bytes) } catch (t: Throwable) { ui { toast = t("face.photoFail", lang) }; return@launch }
+            val bmp = FaceRecognizer.decodeScaled(ctx, file = tmp, maxSide = 1600)
+            try { tmp.delete() } catch (_: Throwable) {}
+            if (bmp == null) { ui { toast = t("face.imgFail", lang) }; return@launch }
+            insertFaceImage(bmp)
+        }
+    }
+
+    /**
+     * 图片消息主流程：插消息（task id）→ 存图与小图 → 推给眼镜 → 后台识别 → 按 task id 回填结果。
+     * 不在 UI 线程阻塞；识别在 Dispatchers.Default。
+     */
+    private suspend fun insertFaceImage(bmp: android.graphics.Bitmap) {
+        val a = active
+        if (a == null) { bmp.recycle(); ui { toast = t("voice.noAgent", lang) }; return }
+        var sid = sessionId
+        if (sid == null) {
+            sid = newId()
+            db.createSession(sid, a.id)
+        }
+        val ts = System.currentTimeMillis()
+        val taskId = FaceRecognizer.newTaskId()
+        val msgId = db.addImageMessage(sid, taskId, IMAGE_PLACEHOLDER, ts)
+        val finalSid = sid
+        ui {
+            sessionId = finalSid
+            newSessionPending = false
+            page = Page.Chat
+            messages = db.messages(finalSid)
+            steps = db.steps(finalSid)
+            refreshSessions()
+        }
+        val imgFile = FaceRecognizer.imgFile(ctx, msgId)
+        val n = FaceRecognizer.saveJpeg(bmp, imgFile)
+        db.setMessageImage(msgId, imgFile.absolutePath, n)
+        val thumbBytes = FaceRecognizer.makeGlassesThumb(bmp, FaceRecognizer.thumbFile(ctx, msgId))
+        bmp.recycle()
+        ui {
+            if (sessionId == finalSid) messages = db.messages(finalSid)
+            refreshSessions()
+        }
+        if (glassesConnected) {
+            link.sendImage(
+                msgId, ts,
+                android.util.Base64.encodeToString(thumbBytes, android.util.Base64.NO_WRAP),
+            )
+        }
+        val r = FaceRecognizer.analyze(ctx, imgFile)
+        val out = if (r.key.isNotBlank()) r.key else {
+            val nm = r.embedding?.let { db.faceMatch(it) }
+            if (nm != null) "face.match|$nm" else "face.unknown"
+        }
+        db.setFaceResult(taskId, out)
+        if (glassesConnected) link.sendFaceResult(msgId, out)
+        ui { if (sessionId == finalSid) messages = db.messages(finalSid) }
+    }
+
+    /* ---------- 人脸库：入库（chat 图片下方「人脸入库」按钮触发） ---------- */
+
+    /** 把图片消息里的脸入库到手机本地库（同名加模板，否则新建）；成功后面板上的结果改成姓名。 */
+    fun enrollFaceFromMessage(msg: Msg, name: String, note: String) {
+        val nm = name.trim()
+        if (nm.isEmpty() || msg.imgPath.isBlank()) return
+        val imgPath = msg.imgPath
+        val task = msg.faceTask
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val r = FaceRecognizer.analyze(ctx, java.io.File(imgPath))
+            val v = r.embedding
+            if (r.key.isNotBlank() || v == null) {
+                ui { toast = String.format(Locale.getDefault(), t("face.enroll.fail", lang), tf(r.key, lang)) }
+                return@launch
+            }
+            when (db.faceEnroll(nm, note.trim(), v)) {
+                "duplicate" -> ui { toast = t("face.enroll.dup", lang) }
+                else -> {
+                    db.setFaceResult(task, "face.match|$nm")
+                    if (glassesConnected) link.sendFaceResult(msg.id, "face.match|$nm")
+                    ui {
+                        faceCount = db.faceCount()
+                        sessionId?.let { messages = db.messages(it) }
+                        toast = String.format(Locale.getDefault(), t("face.enroll.done", lang), nm)
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---------- 人脸库同步（手机 → 让 agent 起临时服务 → 局域网 HTTP 换库） ---------- */
+
+    /**
+     * 同步人脸库：给当前 agent 发「开始人脸库同步」→ 解析回复里的 host/port →
+     * POST /sync 上传 dirty 并拉增量 → 写回本地库（电脑为真源，revision 定序）。
+     * 只在同步成功后写「上次同步时间」。
+     */
+    fun syncFaces(scope: CoroutineScope) {
+        if (faceSyncing) return
+        val a = active ?: run { toast = t("voice.noAgent", lang); return }
+        faceSyncing = true
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            var errKey = ""
+            try {
+                val base = a.baseLan.ifBlank { a.base }
+                if (base.isBlank() || !Net.health(base)) {
+                    errKey = "face.syncWifi"
+                    throw IllegalStateException("lan unreachable")
+                }
+                // 指令文本是协议词（电脑端 lingjindu skill 认它），不随界面语言变
+                val reply = Net.chat(base, a.key, "", java.util.UUID.randomUUID().toString(), "开始人脸库同步")
+                android.util.Log.i("lingjindu", "sync reply: " + reply.text.take(200))
+                val hp = parseSyncReady(reply.text)
+                    ?: run {
+                        errKey = "face.syncFail|" + reply.text.take(60).replace("\n", " ")
+                        throw IllegalStateException("no sync info")
+                    }
+                val host = hp.first.ifBlank { android.net.Uri.parse(base).host ?: "" }
+                if (host.isBlank()) {
+                    errKey = "face.syncFail|host"
+                    throw IllegalStateException("no host")
+                }
+                val resp = JSONObject(Net.syncPost(host, hp.second, a.key, buildSyncPayload()))
+                if (!resp.optBoolean("ok")) {
+                    errKey = "face.syncFail|" + resp.optString("error", "server")
+                    throw IllegalStateException("server error")
+                }
+                val persons = ArrayList<FaceSyncPerson>()
+                val arr = resp.optJSONArray("persons") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val tpls = ArrayList<FloatArray>()
+                    val ta = o.optJSONArray("templates") ?: JSONArray()
+                    for (j in 0 until ta.length()) {
+                        val ja = ta.optJSONArray(j) ?: continue
+                        val v = FloatArray(ja.length())
+                        for (k in 0 until ja.length()) v[k] = ja.optDouble(k, 0.0).toFloat()
+                        if (v.isNotEmpty()) tpls.add(v)
+                    }
+                    persons.add(
+                        FaceSyncPerson(
+                            o.optString("person_id"), o.optString("name"), o.optString("note"),
+                            o.optInt("revision"), o.optString("updated_at"),
+                            o.optInt("deleted", 0) != 0, tpls,
+                        )
+                    )
+                }
+                val merged = HashMap<String, String>()
+                resp.optJSONObject("merged")?.let { m ->
+                    val keys = m.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        merged[k] = m.optString(k)
+                    }
+                }
+                db.faceApplySync(persons, merged)
+                val rev = resp.optInt("library_revision", faceSyncRev)
+                val now = System.currentTimeMillis()
+                Prefs.setFaceSync(ctx, now, rev)
+                faceSyncRev = rev
+                ui {
+                    faceCount = db.faceCount()
+                    faceSyncAt = now
+                    sessionId?.let { messages = db.messages(it) }
+                    toast = t("face.syncDone", lang)
+                }
+            } catch (e: Throwable) {
+                val key = errKey.ifBlank { "face.syncFail|" + (e.message ?: e.javaClass.simpleName) }
+                android.util.Log.w("lingjindu", "sync fail: $key", e)
+                ui { toast = if (key == "face.syncWifi") t(key, lang) else tf(key, lang) }
+            } finally {
+                ui { faceSyncing = false }
+            }
+        }
+    }
+
+    /** 从 agent 回复里抠出 {"sync":{"ready":true,"host":"...","port":N}} → (host, port)。 */
+    private fun parseSyncReady(text: String): Pair<String, Int>? {
+        val m = Regex("\\{\\s*\"sync\"\\s*:\\s*\\{[^{}]*\\}\\s*\\}").find(text) ?: return null
+        return try {
+            val o = JSONObject(m.value).optJSONObject("sync") ?: return null
+            if (!o.optBoolean("ready")) return null
+            val port = o.optInt("port", 0)
+            if (port <= 0) return null
+            o.optString("host").ifBlank { "" } to port
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 同步请求体：since + dirty（本地入库但还没同步给电脑的人，带模板向量）。 */
+    private fun buildSyncPayload(): String {
+        val root = JSONObject()
+        root.put("since", faceSyncRev)
+        val dirty = JSONArray()
+        for (p in db.faceDirty()) {
+            val po = JSONObject().put("person_id", p.personId).put("name", p.name).put("note", p.note)
+            val ta = JSONArray()
+            for (v in p.templates) {
+                val ja = JSONArray()
+                for (f in v) ja.put(f.toDouble())
+                ta.put(ja)
+            }
+            po.put("templates", ta)
+            dirty.put(po)
+        }
+        root.put("dirty", dirty)
+        return root.toString()
     }
 
 
@@ -1280,6 +1645,18 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
         label = "alpha",
     )
 
+    // 识别入口：模型下载 / 来源选择（眼镜 · 相机 · 相册）
+    var faceMenu by remember { mutableStateOf(false) }
+    var faceAsk by remember { mutableStateOf(false) }
+    val camTmp = remember { java.io.File(ctx.cacheDir, "face_cam.jpg") }
+    val camLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok && camTmp.length() > 0) state.addFaceImageFile(camTmp)
+    }
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) state.addFaceImageUri(uri)
+    }
+    LaunchedEffect(state.faceReady) { if (state.faceReady && faceAsk) faceAsk = false }
+
     Box(modifier.fillMaxWidth().padding(bottom = 30.u() + navPad).height(60.u())) {
         Row(
             Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.u()).height(40.u())
@@ -1289,8 +1666,15 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TabIcon(Ic.agent, t("tab.agent", state.lang), state.page == Page.Agent) { state.page = Page.Agent }
+            Spacer(Modifier.width(4.u()))
+            // 占位图标（蒋老师要求：随便填一个，点击无功能）
+            TabIcon(Ic.placeholder, t("tab.placeholder", state.lang), false) {}
             Spacer(Modifier.weight(1f))
-            TabIcon(Ic.sliders, t("tab.setting", state.lang), state.page == Page.Settings) {
+            TabIcon(Ic.face, t("tab.face", state.lang), false) {
+                if (!state.faceReady) faceAsk = true else faceMenu = true
+            }
+            Spacer(Modifier.width(4.u()))
+            TabIcon(Ic.settings, t("tab.setting", state.lang), state.page == Page.Settings) {
                 state.page = Page.Settings
             }
         }
@@ -1428,10 +1812,110 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
             }
         }
     }
+
+    // 模型未下载：提示下载 + 进度（可取消）
+    if (faceAsk) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { if (!state.faceDownloading) faceAsk = false }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface).padding(20.u()),
+            ) {
+                Text(t("face.downloadTitle", state.lang), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(10.u()))
+                when {
+                    state.faceDownloading -> {
+                        val pct = if (state.faceTotal > 0)
+                            (state.faceDownloaded * 100 / state.faceTotal).toInt().coerceIn(0, 100) else 0
+                        Text(
+                            t("face.downloading", state.lang) + (if (state.faceTotal > 0) "  $pct%" else ""),
+                            color = p.muted, fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(8.u()))
+                        ModelProgressTrack(state.faceDownloaded, state.faceTotal)
+                        if (state.faceDownloaded > 0 && state.faceTotal > 0) {
+                            Spacer(Modifier.height(4.u()))
+                            Text(fmtSize(state.faceDownloaded) + " / " + fmtSize(state.faceTotal),
+                                color = p.muted, fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.height(16.u()))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            DialogBtn(t("common.cancel", state.lang), bg = p.control, fg = p.text) {
+                                state.cancelFaceModel()
+                            }
+                        }
+                    }
+                    state.faceError.isNotBlank() -> {
+                        Text(
+                            t("face.failed", state.lang) + " " + tf(state.faceError, state.lang),
+                            color = p.accentText, fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(16.u()))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.u())) {
+                            DialogBtn(t("common.cancel", state.lang), bg = p.control, fg = p.text, modifier = Modifier.weight(1f)) {
+                                faceAsk = false
+                            }
+                            DialogBtn(t("model.retry", state.lang), bg = p.accent, fg = p.onAccent, modifier = Modifier.weight(1f)) {
+                                state.ensureFaceModel(scope)
+                            }
+                        }
+                    }
+                    else -> {
+                        Text(t("face.downloadBody", state.lang), color = p.muted, fontSize = 13.sp)
+                        Spacer(Modifier.height(16.u()))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.u())) {
+                            DialogBtn(t("common.cancel", state.lang), bg = p.control, fg = p.text, modifier = Modifier.weight(1f)) {
+                                faceAsk = false
+                            }
+                            DialogBtn(t("face.download", state.lang), bg = p.accent, fg = p.onAccent, modifier = Modifier.weight(1f)) {
+                                state.ensureFaceModel(scope)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 模型已下载：选择图片来源（眼镜 / 相机 / 相册）
+    if (faceMenu) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { faceMenu = false }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface).padding(20.u()),
+            ) {
+                Text(t("face.pickTitle", state.lang), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(12.u()))
+                FaceMenuRow(t("face.pickGlasses", state.lang), enabled = state.glassesConnected) {
+                    faceMenu = false
+                    state.requestGlassesPhoto()
+                }
+                FaceMenuRow(t("face.pickCamera", state.lang), enabled = true) {
+                    faceMenu = false
+                    try {
+                        if (camTmp.exists()) camTmp.delete()
+                        camTmp.createNewFile()
+                        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", camTmp)
+                        camLauncher.launch(uri)
+                    } catch (t: Throwable) {
+                        state.toast = t("face.cameraFail", state.lang) + (t.message ?: "")
+                    }
+                }
+                FaceMenuRow(t("face.pickGallery", state.lang), enabled = true) {
+                    faceMenu = false
+                    galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                Spacer(Modifier.height(12.u()))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    DialogBtn(t("common.cancel", state.lang), bg = p.control, fg = p.text) { faceMenu = false }
+                }
+            }
+        }
+    }
 }
 
 /** 纵向拖动超过这个距离（px）→ 上滑=待确认 / 下滑=取消。 */
 private const val DRAG_PX = 60f
+
+/** 图片消息的占位文本（存入 message.content，供会话预览等纯文本处显示） */
+internal const val IMAGE_PLACEHOLDER = "[图片]"
 
 /** 内网探活结果的复用时长：10 分钟内再发消息不重复探。 */
 private const val PROBE_TTL_MS = 10 * 60_000L

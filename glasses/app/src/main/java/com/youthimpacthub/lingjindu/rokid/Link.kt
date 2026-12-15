@@ -33,6 +33,12 @@ class Link(
     private val onSessions: (List<Proto.SessionBrief>, String) -> Unit,
     /** 运行进度阶段：thinking / tool / replying / idle（不带内容） */
     private val onProgress: (String) -> Unit = {},
+    /** 手机让眼镜静默拍照（requestId 放在回复帧 T_PHOTO 里） */
+    private val onTakePhoto: (Int) -> Unit = {},
+    /** 手机推来图片消息小图：id / ts / base64（白底 alpha=亮度 PNG） */
+    private val onImage: (Long, Long, String) -> Unit = { _, _, _ -> },
+    /** 手机推来人脸识别结果：图片消息 id / result（face.match|姓名 等） */
+    private val onFace: (Long, String) -> Unit = { _, _ -> },
 ) {
     data class State(
         val connected: Boolean = false,
@@ -179,7 +185,11 @@ class Link(
                         val arr = json.getJSONArray("items")
                         val items = (0 until arr.length()).map {
                             val t = arr.getJSONArray(it)
-                            Proto.HistItem(t.getLong(0), t.getString(1), t.getBoolean(2), t.optLong(3))
+                            Proto.HistItem(
+                                t.getLong(0), t.getString(1), t.getBoolean(2), t.optLong(3),
+                                if (t.length() > 4) t.optString(4) else "",
+                                if (t.length() > 5) t.optString(5) else "",
+                            )
                         }
                         onHistory(items, json.optBoolean("hasMore"), json.optInt("ctx"))
                     }
@@ -208,6 +218,15 @@ class Link(
                     Proto.T_PROGRESS -> {
                         val j = JSONObject(String(frame.payload, Charsets.UTF_8))
                         onProgress(j.optString("phase"))
+                    }
+                    Proto.T_TAKE_PHOTO -> onTakePhoto(frame.requestId)
+                    Proto.T_IMAGE -> {
+                        val j = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        onImage(j.optLong("id"), j.optLong("ts"), j.optString("img"))
+                    }
+                    Proto.T_FACE -> {
+                        val j = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        onFace(j.optLong("id"), j.optString("result"))
                     }
                 }
             }
@@ -264,6 +283,21 @@ class Link(
             }
         }, "wav-send").start()
         return id
+    }
+
+    /**
+     * 静默拍照结果回传（JPEG 字节，reqId = 手机 T_TAKE_PHOTO 里那个）。
+     * 与 sendWav 一样在后台线程写（大头不占主线程）；空字节 = 拍照失败。
+     */
+    fun sendPhoto(jpeg: ByteArray, reqId: Int) {
+        val o = out ?: return
+        Thread({
+            try {
+                sendFrame(o, Proto.T_PHOTO, reqId, jpeg)
+            } catch (t: Throwable) {
+                Log.w(TAG, "sendPhoto: $t")
+            }
+        }, "photo-send").start()
     }
 
     /** 问手机："你上有哪些已注册的智能体？"（设置页用） */

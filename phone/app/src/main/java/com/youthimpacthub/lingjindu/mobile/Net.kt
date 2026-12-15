@@ -222,6 +222,29 @@ object Net {
         }
     }
 
+    /**
+     * 人脸库同步拉取：POST http://host:port/sync（Authorization: Bearer <API_SERVER_KEY>）。
+     * host/port 来自 agent 回复里 {"sync":{"host":...,"port":...}}。
+     */
+    suspend fun syncPost(host: String, port: Int, key: String, json: String): String =
+        withContext(Dispatchers.IO) {
+            val c = URL("http://$host:$port/sync").openConnection() as HttpURLConnection
+            c.requestMethod = "POST"
+            c.connectTimeout = 5_000
+            c.readTimeout = 60_000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("Authorization", "Bearer $key")
+            try {
+                c.outputStream.use { it.write(json.toByteArray()) }
+                val code = c.responseCode
+                if (code != 200) throw ApiException(code, "sync HTTP $code")
+                body(c)
+            } finally {
+                c.disconnect()
+            }
+        }
+
     private fun open(
         url: String,
         key: String?,

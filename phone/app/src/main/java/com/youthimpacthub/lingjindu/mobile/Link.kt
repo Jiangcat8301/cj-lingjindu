@@ -37,6 +37,8 @@ class Link(
     private val onSessionListReq: () -> Unit,
     /** 眼镜设置页切换当前会话（id 为空 = 开始新会话） */
     private val onSetSession: (String) -> Unit,
+    /** 眼镜拍照回传：JPEG 字节（requestId 是手机 T_TAKE_PHOTO 时分配的） */
+    private val onPhoto: (Int, ByteArray) -> Unit = { _, _ -> },
 ) {
     data class State(
         val connected: Boolean = false,
@@ -215,6 +217,7 @@ class Link(
                 if (f.type == TYPE_DEAD) throw IllegalStateException("err.link.closed")   // 交给 catch 收尾
                 when (f.type) {
                     Proto.T_WAV -> onWav(f.payload, f.requestId)
+                    Proto.T_PHOTO -> onPhoto(f.requestId, f.payload)
                     Proto.T_HISTORY_REQ -> {
                         val before = JSONObject(String(f.payload, Charsets.UTF_8)).optLong("before")
                         onHistoryReq(before)
@@ -258,15 +261,34 @@ class Link(
         JSONObject().put("id", msgId).put("t", text).put("ts", ts).put("ctx", ctx)
             .toString().toByteArray(Charsets.UTF_8)
 
-    /** 一页历史：items = [[id, 文本, 是不是我说的, ts], ...]（旧→新），hasMore = 还有更早的没有；ctx = 该会话上下文 token */
+    /** 一页历史：items = [[id, 文本, 是不是我说的, ts, 眼镜小图base64, 人脸结果], ...]（旧→新），hasMore = 还有更早的没有；ctx = 该会话上下文 token */
     fun sendHistory(items: List<Proto.HistItem>, hasMore: Boolean, ctx: Int = 0): Boolean {
         val arr = org.json.JSONArray()
         items.forEach { h ->
-            arr.put(org.json.JSONArray().put(h.id).put(h.text).put(h.mine).put(h.ts))
+            arr.put(org.json.JSONArray().put(h.id).put(h.text).put(h.mine).put(h.ts).put(h.img).put(h.face))
         }
         val payload = JSONObject().put("items", arr).put("hasMore", hasMore).put("ctx", ctx).toString()
         return sendFrame(Proto.T_HISTORY, 0, payload.toByteArray(Charsets.UTF_8))
     }
+
+    /** 让眼镜静默拍照（requestId 用于 T_PHOTO 回传时对应） */
+    fun sendTakePhoto(requestId: Int): Boolean = sendFrame(Proto.T_TAKE_PHOTO, requestId, ByteArray(0))
+
+    /** 把图片消息的小图（base64 PNG）推给眼镜 chat 显示 */
+    fun sendImage(msgId: Long, ts: Long, imgBase64: String): Boolean =
+        sendFrame(
+            Proto.T_IMAGE, 0,
+            JSONObject().put("id", msgId).put("ts", ts).put("img", imgBase64)
+                .toString().toByteArray(Charsets.UTF_8),
+        )
+
+    /** 人脸识别结果回传眼镜（挂在对应图片消息下方）：face.match|姓名 / face.unknown / face.noface / face.error|原因 */
+    fun sendFaceResult(msgId: Long, result: String): Boolean =
+        sendFrame(
+            Proto.T_FACE, 0,
+            JSONObject().put("id", msgId).put("result", result)
+                .toString().toByteArray(Charsets.UTF_8),
+        )
 
     /** 会话摘要列表（眼镜端设置页"选择会话"用）：current = 手机当前会话 id（空 = 新会话） */
     fun sendSessions(sessions: List<Proto.SessionBrief>, current: String): Boolean {

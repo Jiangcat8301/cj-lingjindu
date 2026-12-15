@@ -1,24 +1,27 @@
 ---
 name: lingjindu
-description: Use when generating the Lingjindu phone app pairing QR.
-version: 2.0.0
+description: Use when pairing/enrolling/syncing Lingjindu faces on PC.
+version: 2.1.0
 license: MIT
 platforms: [windows, linux, macos]
 metadata:
   hermes:
-    tags: [lingjindu, qrcode, pairing, api-server, phone-app]
+    tags: [lingjindu, qrcode, pairing, api-server, phone-app, face-library]
 ---
 
-# 灵津渡配对码生成
+# 灵津渡 · 配对码 与 电脑端人脸库
 
-给**灵津渡手机 App**（`cj-lingjindu/phone/`，包名 `com.youthimpacthub.lingjindu.mobile`）生成配对二维码，
-把「哪个 Hermes agent」绑进手机本地 SQLite。
+两件事：
+
+1. **配对码**：给灵津渡手机 App（`cj-lingjindu/phone/`，包名 `com.youthimpacthub.lingjindu.mobile`）生成配对二维码，把「哪个 Hermes agent」绑进手机本地 SQLite。
+2. **电脑端人脸库（真源）**：agent 用 TUI / Desktop 上传照片 → 分析并录入本机人脸库（见「电脑端人脸库」一节）。
 
 ## When to Use
 
 - **用**：用户说「出配对码」「生成二维码」「让手机连上 agent」「配一下 App」
-- **不用**：眼镜↔手机的本地离线链路（那是 RFCOMM + 本地 Paraformer，不碰 Hermes）；
-  眼镜端 AIUI 版的配对（那是另一套 AIUI 眼镜 App，payload 格式不同）
+- **用**：用户说「录入人脸」「把这张照片里的人存进人脸库」「这是谁（录入）」「初始化人脸库」「看下人脸库里有谁」
+- **用**：收到手机发来的 **`开始人脸库同步`** → 立刻 `python scripts/sync_server.py --detach` 并**只回它打印的那行 JSON**（见「人脸库同步」一节）
+- **不用**：眼镜↔手机的本地离线链路（那是 RFCOMM + 本地 Paraformer，不碰 Hermes）；眼镜端 AIUI 版的配对（那是另一套 AIUI 眼镜 App，payload 格式不同）
 
 ## Payload 格式（三行纯文本，`\n` 分隔）
 
@@ -199,6 +202,142 @@ text = barcode[0].text
 - **改了脚本正文但只拿到 skill 编辑工具时**（无法写仓库路径）：SKILL.md 里写清“仓库版是最新、profile 副本待同步”，
   下次有终端时先跑 `diff -r --strip-trailing-cr` 对比再抱一份过去 —— 否则 profile 副本里跑的是旧脚本，
   会安静地产出**旧格式的码**（手机端能扫，但丢外网 fallback，最难察觉）。
+
+## 电脑端人脸库（真源 · agent 录入）
+
+脚本 `scripts/face.py`：check / init / enroll / list。数据全部落在**执行本 skill 的 agent 的 workspace** 下的 `cj-lingjindu/` 目录。
+
+```
+<workspace>/cj-lingjindu/
+  venv/        专用 virtualenv（onnxruntime + numpy + pillow）
+  models/      det_500m.onnx（SCRFD 检测）+ ghostface_fp32.onnx（GhostFaceNets embedding）
+  face.db      SQLite 人脸库（person / template / meta）
+```
+
+`--root` 解析顺序：**`--root` 参数 > 环境变量 `CJ_LINGJINDU_DIR` > 当前 profile workspace 下的 `cj-lingjindu/`**（`<cwd>/cj-lingjindu`）。
+workspace 就是本 agent 的工作目录根（Hermes 的系统提示里写着那个路径）。
+
+**同机多 profile 要共用一份人脸库（推荐）**：初始化时让用户指定一个共享目录（例如 `D:\AI\hermes-workspace\cj-lingjindu`），
+目录本身随便；然后**设系统环境变量 `CJ_LINGJINDU_DIR=<那个目录>`**（Windows `setx CJ_LINGJINDU_DIR "..."`，重开 shell 生效）——
+这样所有 profile 的 agent 不传 `--root` 也落到同一份 venv/模型/`face.db`。
+不设环境变量、也不传 `--root` 时每个 profile 会各建各的库（互不可见），这点**必须告诉用户**。
+
+> **本机现状（2026-12-16）**：用户环境变量 `CJ_LINGJINDU_DIR=D:\AI\hermes-workspace\cj-lingjindu` 已设，venv/模型/`face.db` 都在那儿，所有 profile 共用这一份库。
+> 注意 `setx` 只对**之后新启动**的进程生效：已跑着的 Hermes/terminal 里读不到它，这种会话每条命令显式带 `--root D:/AI/hermes-workspace/cj-lingjindu`。
+（Hermes profile 的 `.env` 不会透传到 terminal 的 shell env——实测 `API_SERVER_KEY` 就不在 shell env 里，所以共享靠系统环境变量或每条命令带 `--root`。）
+
+**把已有库迁到共享目录（不要重跑 init 重下模型）**：
+
+1. 整目录 `mv <旧 root> <新 root>`（venv 自寻址，`models/`、`face.db` 原样带走）；
+2. 设用户环境变量（git-bash 下必须走 PowerShell，`cmd //c 'setx ...'` 会报「无效语法」）：
+   `powershell -NoProfile -Command "[Environment]::SetEnvironmentVariable('CJ_LINGJINDU_DIR','<新 root>','User'); [Environment]::GetEnvironmentVariable('CJ_LINGJINDU_DIR','User')"`；
+3. 验证：`env -u PYTHONPATH <新 root>/venv/Scripts/python.exe -c "import onnxruntime,numpy,PIL"`，再从别的 cwd 带该 env 跑 `face.py check`，确认 `root_source` 是 `env`、`initialized: true`。
+
+> 共享目录建议放 `<workspace 根>\cj-lingjindu`（如 `D:\AI\hermes-workspace\cj-lingjindu`），不要把 `venv/ models/ face.db` 直接铺在工作区根上——会和各 profile 目录混在一起。
+
+### Step 1 — 先 check（每次录入前都要）
+
+```bash
+python scripts/face.py check [--root <目录>]
+```
+
+输出 JSON：`root` + `root_source`（`arg` / `env` / `default`，告知这个路径怎么来的）+ `initialized`；
+`initialized: true` 才可直接录入；`initialized: false` 时看 `missing`（`venv` / `deps` / `model_det` / `model_ghost` / `db`）。
+
+**Rule（缺配置先问，别擅自初始化）**：`initialized: false` → 告诉用户缺什么，**问用户要不要「初始化人脸库」**，
+并且**问初始化到哪个目录**（默认当前 profile workspace 下的 `cj-lingjindu/`；若要同机多 profile 共用，让用户给一个共享目录并设 `CJ_LINGJINDU_DIR`）。
+用户同意后再跑 `init`（会建 venv、装依赖、下模型约 30MB、建空库，可重复跑）：
+
+```bash
+python scripts/face.py init [--root <目录>]
+```
+
+`init` 的 JSON 里带 `shared_hint`（怎么设 `CJ_LINGJINDU_DIR` 共享），原样转给用户即可。
+
+### Step 2 — 录入一张照片
+
+```bash
+<root>/venv/Scripts/python.exe scripts/face.py enroll --root <root> \
+    --image <照片路径> --name <人名> [--note <备注>] [--pick <N>] [--force]
+```
+
+- 人名必填；用户没说就问。备注选填，可留空（不传 `--note`）。
+- **多脸照片**（合影/证件照里含证件小像）：默认取最大人脸框，**不一定是要录的那个人**；
+  用 `--pick N` 指定按人脸框左边缘从左到右排序的第 N 张脸（1 起）。先输出带编号的标注图让用户确认编号再录，别凭猜。
+- 必须用 **venv 的 python** 跑（`<root>/venv/Scripts/python.exe`，POSIX 为 `<root>/venv/bin/python`）——检测/对齐/embedding 要 onnxruntime + numpy + pillow。
+- 管线与手机端同源：SCRFD det_500m 检测（默认取最大框，`--pick` 按 x 排序取第 N 张）→ 5 点 Umeyama 对齐 112×112 → GhostFaceNets fp32（NHWC，`(x-127.5)/128`）→ 512 维 L2 归一化。
+- 输出 JSON 处理表：
+
+| 输出 | 含义 | 怎么办 |
+|---|---|---|
+| `ok:true, action:"person_created"` | 新建了一个人 | 回报姓名 / 模板数 / 库版本 |
+| `ok:true, action:"template_added"` | 给已有的人加了一张模板（同人也取多模板） | 回报当前模板数 |
+| `ok:true, action:"duplicate"` | 这张脸和本人已有模板几乎一样（cos ≥ 0.80），没写库 | 告诉用户重复，不新增 |
+| `ok:false, error:"conflict_with_existing"` | 这张脸命中了**库里另一个人**（cos ≥ 0.275） | 告诉用户像谁（`matched_name`/`cos`），确认不是同一人再 `--force` |
+| `ok:false, error:"pick_out_of_range"` | `--pick N` 超出检测到的人脸数 | 看返回的 `faces` 数量，重新确认编号 |
+| `ok:false, error:"no_face"` | 没检测到脸 | 换张清晰正面照 |
+| `ok:false, error:"not_initialized"` | 还没初始化 | 回 Step 1 问用户初始化 |
+| `ok:false, error:"image_not_found"` | 路径不对 | 让用户重发图或核对路径 |
+
+- 规则：每人最多 10 个模板（超了删最旧）；模板带 `model_version`（`ghostface_fp32@<sha12>`）不可跨版本混比；
+  每次写入递增 `meta.library_revision` 并写 `person.revision` / `updated_at`（以后手机同步按 revision 合并）。
+- 脚本不存原图，只存 embedding 向量。
+
+### Step 3 — 看库里有谁
+
+```bash
+python scripts/face.py list --root <root>
+```
+
+返回 `persons[]`（person_id / name / note / revision / updated_at / templates）+ `count` + `library_revision`。
+
+### 本机坑（实测）
+
+| # | 症状 | 原因 / 解法 |
+|---|---|---|
+| F-1 | venv python 里 `import onnxruntime` 报 `ImportError: DLL load failed` | Hermes 的 shell 里 `PYTHONPATH` 指向 Hermes 自己的 site-packages，会盖到独立 venv 的包上。**调 venv python 前清掉 `PYTHONPATH`**：bash `env -u PYTHONPATH <py> ...`，cmd `set PYTHONPATH=`，PowerShell `$env:PYTHONPATH=""`。脚本自己起的子进程已清理，但主进程 import 前被污染仍会炸 |
+| F-2 | `init` 下载模型失败 | 模型源：`ghostface_fp32.onnx` 来自 ModelScope `jiangcat8301/GhostFaceNets-fp32`；`det_500m.onnx` 从 insightface `buffalo_sc.zip` 解出；脚本校验 sha256，不一致会删掉重下 |
+| F-3 | 想手工拷模型 | 文件名必须正好是 `det_500m.onnx` / `ghostface_fp32.onnx`，sha256 见 `scripts/face.py` 顶部常量 |
+| F-4 | 迁目录后担心 venv 坏 | Windows venv 里 `python.exe`/`pyvenv.cfg` 自寻址，整目录搬完 `import onnxruntime` 照通；只有 `Scripts/*.exe` 启动器嵌了旧绝对路径——要用 pip 时走 `<venv>/Scripts/python.exe -m pip`，不行就重跑 `face.py init` 重建 venv |
+| F-5 | git-bash 里 `cmd //c 'setx VAR "路径"'` 报「无效语法」 | git-bash 到 cmd 的引号被吃掉。写/读用户环境变量统一用 `powershell -NoProfile -Command "[Environment]::SetEnvironmentVariable(...)"` |
+
+## 人脸库同步（手机 ↔ 电脑，按需临时 HTTP 服务）
+
+手机**每次只同步一次**：手机 settings「同步人脸库」→ 给当前 agent 发一条消息 **`开始人脸库同步`** →
+本 skill 起临时 HTTP 服务把端口回给手机 → 手机带 Bearer 直接 POST 拉/推一次 → 服务端处理完自己退出。
+**收到 literally「开始人脸库同步」的消息时，照下面做，不要问用户问题**：
+
+```bash
+python scripts/sync_server.py --detach [--root <root>]
+```
+
+（纯标准库，**不需要 venv python**；`--root` 规则同 `face.py`，默认 `$CJ_LINGJINDU_DIR` 或 `<cwd>/cj-lingjindu`。）
+脚本 1~2 秒内打印**一行 JSON**，例如：
+
+```json
+{"sync": {"ready": true, "host": "192.168.1.250", "port": 58662}}
+```
+
+**回复手机时把这一行原样输出（不要改写字段、不要翻译、不要解释；可只回这一行）。** 手机正则抠
+`{"sync":{"ready":true,"host":...,"port":N}}` 再连 `http://host:port/sync`。
+
+| 选项 / 字段 | 说明 |
+|---|---|
+| `--detach` | 脱离当前进程后台启动（`DETACHED_PROCESS`），读完 ready 行父进程即退出 —— **agent 必须带它**，否则回合结束进程被回收 |
+| `--idle 30` / `--max 120` | 无连接 30s 自动退 / 最长活 120s（传完一次就退） |
+| `--port 0` | 默认系统分配空闲高位端口，不写死 |
+| 鉴权 | `Authorization: Bearer <API_SERVER_KEY>`；服务端从本机 hermes `.env`（根 + 各 profile）读 key 比对，401 拒绝 |
+| 协议 | `POST /sync {"since":<上次 library_revision>, "dirty":[{"person_id","name","note","templates":[[512 floats]]}]}` → `{"ok":true,"library_revision":N,"model_version":"...","persons":[...],"merged":{老id:新id}}`；`GET /health` 仅探活 |
+
+合并规则（电脑=真源，revision 定序）：`dirty` 里 `person_id` 已在库 → 追加模板；否则**同名且 cos≥0.275** 才并入；
+否则新建（用手机给的 person_id）。模板与已有 cos≥0.80 视为重复不收；每人最多 10 个模板（超了删最旧）；
+有改动才递增 `library_revision` 并刷新 `person.revision`。手机按 `since` 拿增量，删人下发墓碑（`deleted:1`）。
+
+- 服务只绑 `0.0.0.0` 并回报**局域网 IP**，手机不在同一 Wi-Fi 时手机侧先 `health` 内网地址就会提示不同步（不会白起服务）。
+- Windows 防火墙对新端口首次监听可能弹窗，**首次同步前先放行 python**。
+- agent 回复若不是那行 JSON（被模型改写/截断），手机会报「同步失败：...」并把回复前 60 字打出来 → 重试一次即可。
+- 坑 F-6：`--detach` 打印 `{"sync":{"ready":false,"error":"no_api_key"}}` → 这台机器 hermes `.env` 里没有 `API_SERVER_KEY`（或 `HERMES_HOME`/`LOCALAPPDATA` 都找不到），先确认 profile `.env` 有 key。
+- 坑 F-7：`--detach` 报 `start_timeout` → 子进程起不来（python 路径/权限）；直接前台跑 `python scripts/sync_server.py` 看报错。
 
 ## 关联
 

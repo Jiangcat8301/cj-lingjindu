@@ -38,6 +38,17 @@
             </intent-filter>
         </activity>
 
+        <!-- 拍照识人：系统相机拍照的临时文件经 FileProvider 交给 App -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- 保活前台服务：进程不被回收，眼镜随时能连上（API 34+ 必须声明类型） -->
         <service
             android:name=".LinkService"

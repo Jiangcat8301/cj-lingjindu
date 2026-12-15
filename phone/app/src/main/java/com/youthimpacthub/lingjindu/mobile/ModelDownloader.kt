@@ -48,6 +48,17 @@ object ModelDownloader {
         ),
     )
 
+    /** 人脸识别模型（GhostFaceNets fp32，16.2MB，MIT）。ModelScope 优先（自建公开库），GitHub ModelZoo 兜底 */
+    val FACE_FILES: List<Pair<String, List<String>>> = listOf(
+        "ghostface_fp32.onnx" to listOf(
+            "https://www.modelscope.cn/models/jiangcat8301/GhostFaceNets-fp32/resolve/master/ghostface_fp32.onnx",
+            "https://github.com/andestech/ModelZoo/raw/master/GhostFaceNet/Model/ghostface_fp32.onnx",
+        ),
+    )
+
+    /** 人脸识别模型显示名。 */
+    const val FACE_DISPLAY_NAME = "GhostFaceNets fp32 (ONNX)"
+
     /** 模型显示名（settings 页展示）。 */
     const val DISPLAY_NAME = "sherpa-onnx Paraformer (trilingual zh/cantonese/en, int8)"
 
@@ -58,6 +69,19 @@ object ModelDownloader {
 
     /** 标点模型目录：filesDir/punct/ */
     fun punctDir(ctx: Context): File = File(ctx.filesDir, "punct").also { it.mkdirs() }
+
+    /** 人脸识别模型目录：filesDir/face/ */
+    fun faceDir(ctx: Context): File = File(ctx.filesDir, "face").also { it.mkdirs() }
+
+    /** 人脸识别模型是否已下载。 */
+    fun faceReady(ctx: Context): Boolean = FACE_FILES.all { (name, _) ->
+        File(faceDir(ctx), name).length() > 0
+    }
+
+    /** 删掉人脸识别模型文件（回到"未下载"状态）。 */
+    fun faceDelete(ctx: Context) {
+        faceDir(ctx).listFiles()?.forEach { it.delete() }
+    }
 
     /** 模型是否已就绪。 */
     fun ready(ctx: Context): Boolean = FILES.all { (name, _) ->
@@ -85,6 +109,9 @@ object ModelDownloader {
 
     /** 标点模型总大小（字节）。 */
     suspend fun punctTotalSize(ctx: Context): Long = withContext(Dispatchers.IO) { totalSize(PUNCT_FILES) }
+
+    /** 人脸识别模型总大小（字节）。 */
+    suspend fun faceTotalSize(ctx: Context): Long = withContext(Dispatchers.IO) { totalSize(FACE_FILES) }
 
     private fun totalSize(files: List<Pair<String, List<String>>>): Long {
         var sum = 0L
@@ -143,6 +170,15 @@ object ModelDownloader {
         onError: (String) -> Unit,
     ) = downloadInto(ctx, punctDir(ctx), PUNCT_FILES, onProgress, onDone, onError)
 
+    /** 下载人脸识别模型（支持取消：isCancelled 返回 true 时抛 CancellationException，保留 .part 续传）。 */
+    suspend fun faceDownload(
+        ctx: Context,
+        isCancelled: () -> Boolean,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        onDone: () -> Unit,
+        onError: (String) -> Unit,
+    ) = downloadInto(ctx, faceDir(ctx), FACE_FILES, onProgress, onDone, onError, isCancelled)
+
     private suspend fun downloadInto(
         ctx: Context,
         targetDir: File,
@@ -150,6 +186,7 @@ object ModelDownloader {
         onProgress: (downloaded: Long, total: Long) -> Unit,
         onDone: () -> Unit,
         onError: (String) -> Unit,
+        isCancelled: () -> Boolean = { false },
     ) = withContext(Dispatchers.IO) {
         if (files.all { (name, _) -> File(targetDir, name).length() > 0 }) {
             onDone()
@@ -172,12 +209,15 @@ object ModelDownloader {
                 var fetched = false
                 for (url in urls) {
                     try {
-                        val got = fetchOne(targetDir, name, url) { bytes ->
+                        if (isCancelled()) throw java.util.concurrent.CancellationException("cancelled")
+                        val got = fetchOne(targetDir, name, url, { bytes ->
                             onProgress(done + bytes, total)
-                        }
+                        }, isCancelled)
                         done += got
                         fetched = true
                         break
+                    } catch (e: java.util.concurrent.CancellationException) {
+                        throw e
                     } catch (t: Throwable) {
                         Log.w(TAG, "source failed $url: $t")
                         lastErr = t
@@ -186,6 +226,8 @@ object ModelDownloader {
                 if (!fetched) throw lastErr ?: IllegalStateException("err.model.allSources")
             }
             onDone()
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e                      // 用户取消：保留 .part，下次续传
         } catch (t: Throwable) {
             Log.w(TAG, "download failed: $t")
             onError(t.message ?: t.javaClass.simpleName)
@@ -231,6 +273,7 @@ object ModelDownloader {
         name: String,
         url: String,
         onProgress: (Long) -> Unit,
+        isCancelled: () -> Boolean = { false },
     ): Long {
         val target = File(targetDir, name)
         val part = File(targetDir, "$name.part")
@@ -249,6 +292,7 @@ object ModelDownloader {
                 c.inputStream.use { input ->
                     val buf = ByteArray(64 * 1024)
                         while (true) {
+                            if (isCancelled()) throw java.util.concurrent.CancellationException("cancelled")
                             val n = input.read(buf)
                             if (n <= 0) break
                             fos.write(buf, 0, n)

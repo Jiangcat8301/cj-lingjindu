@@ -62,6 +62,8 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 |---|---|---|---|
 | The real view through the lenses | Connection state, current agent, last exchange | What you said right-aligned, what the agent said left-aligned, swipe to page | Start new session / choose session / current agent / auto-stop / keep screen on / pairing |
 
+> The glasses app also has a **tools** page (centred list with pseudo-3D scaling, first tool 「人脸识别或录入」) and a **face** page (static focus frame, no preview; returns to chat after shooting).
+
 ### Phone app
 
 <div align="center">
@@ -72,7 +74,7 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
 | agents | chat | settings |
 |---|---|---|
-| Bound agent, endpoint, API key | Hold the centre button to record and send, swipe up to confirm, swipe down to cancel | Display preferences, glasses device and pairing, recognition model download state, data cleanup |
+| Bound agent, endpoint, API key | Hold the centre button to record and send, swipe up to confirm, swipe down to cancel; "Recognize" takes a glasses photo / camera shot / gallery image to identify faces | Agent connection mode (auto / LAN only / WAN only), display preferences, glasses device and pairing, recognition model download, face library and sync, data cleanup |
 
 > Device addresses and the API key have been masked in the screenshots.
 
@@ -130,10 +132,10 @@ cj-lingjindu/
 
 | Component | Runs on | What it does |
 |------|--------|--------|
-| **Glasses app** | Rokid Glasses | Record voice, run VAD, push WAV to the phone, display replies and history on the lens; understands exactly 4 temple gestures |
-| **Phone app** | Android phone (Android 11+) | Bluetooth client, local ASR, stores sessions and messages, manages the Hermes agent list and addresses |
+| **Glasses app** | Rokid Glasses | Record voice, run VAD, push WAV to the phone, display replies and history on the lens; takes silent photos (CameraX, initiated by the phone or from the glasses tools → face page) and shows face recognition results; understands exactly 4 temple gestures |
+| **Phone app** | Android phone (Android 11+) | Bluetooth client, local ASR and local face recognition (with an on-phone face library cache), stores sessions and messages, manages the Hermes agent list and addresses |
 | **Hermes API server** | the computer at home | The actual brain: receive messages, run the agent, reply |
-| **Pairing QR skill** | Hermes Agent side | Read the key from the local `.env`, generate the three-line QR payload the phone app scans |
+| **lingjindu skill** | Hermes Agent side | Reads the key from the local `.env` to generate the three-line pairing code; PC-side face library enrolment; starts a temporary HTTP server on 「开始人脸库同步」 so the phone can pull/push the face library |
 
 ### Data flow (one complete question)
 
@@ -162,6 +164,11 @@ Frame = `[4B len][1B type][4B requestId][payload]`, symmetric on both ends (`gla
 | 12/13 SESSION_LIST | glasses↔phone | The glasses settings page lists the 10 most recent sessions |
 | 14 SET_SESSION | glasses→phone | Switch session (empty id = start a new one) |
 | 15/16 PAIR_REQ / PAIR_ACK | glasses→phone / phone→glasses | Pairing invite channel (separate UUID), exchanges the pairing credential once |
+| 17 PROGRESS | phone→glasses | `{phase}` = thinking / tool / replying / idle (progress phase line) |
+| 18 TAKE_PHOTO | phone→glasses | Asks the glasses to take a silent photo (requestId assigned by the phone) |
+| 19 PHOTO | glasses→phone | The captured JPEG bytes (same requestId) |
+| 20 IMAGE | phone→glasses | `{id, ts, img}` base64 grayscale thumbnail, rendered in the glasses chat |
+| 21 FACE | phone→glasses | `{id, result}` face recognition result (`face.match\|name` / `face.unknown` / `face.noface` / `face.error\|reason`), attached to the image message; HISTORY rows carry it as the 6th field |
 
 ---
 
@@ -243,23 +250,28 @@ adb -s <phone> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 
 ### 6. Start using it
 
-**Glasses side** (three logical pages, 4 temple gestures):
+**Glasses side** (five logical pages, 4 temple gestures):
 
 | Page | Single tap | Double tap | Swipe forward | Swipe back |
 |------|------|------|------|------|
-| **home** | Start recording (not connected / no agent → just a notice, no recording) | Quit Lingjindu | Enter settings | Open chat |
-| **chat** | Record another one | Not at the bottom → scroll to the bottom; at the bottom → back to home | Scroll to older (ask for another page at the top) | Scroll to newer |
+| **home** | Enter chat | Quit Lingjindu | Enter settings | Open tools |
+| **chat** | Start recording / stop and send while recording (not connected or no agent → just a notice, no recording) | Not at the bottom → scroll to the bottom; at the bottom → back to home | Scroll to older (ask for another page at the top) | Scroll to newer |
+| **tools** | Enter the selected tool | Back to home | Option up | Option down |
+| **face** | Take a photo and send it to the phone (switches to chat afterwards) | Back to tools | — | — |
 | **settings** | Enter / confirm | Back up one level | Option up | Option down |
 
 The settings page has 6 items: start new session / choose session / current agent / auto-stop / keep screen on / pairing.
 
-**Phone side** (three tabs: chat / agents / settings):
+**Face recognition from the glasses**: swipe back on home → tools → tap 「人脸识别或录入」 → on the face page (static focus frame) tap to shoot → the app switches to chat and waits; the result appears under the thumbnail (a name when matched; a small 「可在手机端录入」 line when not enrolled), and home's "last exchange" shows `人脸识别结果：XXX`.
+
+**Phone side** (five bottom slots: agents / placeholder / centre mic button / recognize / settings):
 
 - The centre button: **press and hold to record**, release to send; **swipe up before releasing** opens a confirm
   dialog (edit and send); **swipe down before releasing** cancels the input.
-- The "Agents" page manages the agent list; the "Settings" page handles theme, language, session timestamp display,
-  the glasses device, the ASR model and data cleanup.
-- The recognition model is **not bundled in the APK**: on first launch it downloads ~233MB from ModelScope (preferred)
+- The "Agents" page manages the agent list; the "Recognize" slot takes a photo (glasses camera / phone camera / gallery) and identifies faces on-device — download the face model first (~16.2MB, GhostFaceNets, ModelScope first); a match against the on-phone face library shows the name under the image, an unknown face shows an "Enroll face" action (name / note stored into the local library).
+- The first Settings card is "Agent connection mode" (auto / LAN only / WAN only), followed by theme & language, session timestamp display, glasses device, ASR model, face recognition model (download / delete / sync face library) and data cleanup.
+- The face library's **source of truth is the computer**: the phone keeps a local cache. On the same Wi-Fi, tap "Sync face library" in the "face recognition model" card → send 「开始人脸库同步」 to the active agent → the agent starts a temporary HTTP server → the phone uploads its dirty entries and pulls the delta with the API key (revision-ordered, deletions delivered as tombstones). Enrol faces on the PC with the `lingjindu` skill (`hermes/skills/lingjindu/scripts/face.py`).
+- The speech recognition model is **not bundled in the APK**: on first launch it downloads ~233MB from ModelScope (preferred)
   or HuggingFace (fallback) into the app's private directory; voice input stays disabled until it finishes.
 
 ---
@@ -283,9 +295,9 @@ The settings page has 6 items: start new session / choose session / current agen
 
 | Path | What it is |
 |------|-----------|
-| [`glasses/`](glasses/) | Glasses app: `MainActivity` page state machine, `Temple` gestures, `Recorder` recording + VAD, `Link` Bluetooth server, `HomeScreen` three logical pages |
-| [`phone/`](phone/) | Phone app: `App.kt` full state and actions, `Pages` three-tab UI, `Db` SQLite (agent/session/message), `Net` HTTP, `ModelDownloader` model download, `ScanOverlay` scanning |
-| [`hermes/`](hermes/) | The skill distributed to the Hermes Agent (pairing QR generator); the repo is the distribution source, the profile directory is the runtime copy |
+| [`glasses/`](glasses/) | Glasses app: `MainActivity` page state machine, `Temple` gestures, `Recorder` recording + VAD, `Link` Bluetooth server, `SilentPhoto`/`CaptureService` photo capture, `HomeScreen` five logical pages (home/chat/tools/face/settings) |
+| [`phone/`](phone/) | Phone app: `App.kt` full state and actions, `Pages` three-page UI, `Db` SQLite (agent/session/message/step + local face library), `Net` HTTP, `ModelDownloader` model download, `FaceRecognizer` face recognition, `ScanOverlay` scanning |
+| [`hermes/`](hermes/) | The `lingjindu` skill distributed to the Hermes Agent (pairing QR + PC-side face library `face.py` + sync server `sync_server.py`); the repo is the distribution source, the profile directory is the runtime copy |
 
 ---
 
@@ -301,7 +313,7 @@ cd phone && env -u ANDROID_HOME ./gradlew :app:assembleDebug
 phone/fetch-deps.sh      # pulls the sherpa-onnx AAR (55MB); the model is downloaded at runtime, not bundled
 ```
 
-- Both ends use `versionName` `0.1.0`; **versionCode only ever increases** (glasses 2 / phone 1), otherwise
+- Both apps are currently on `versionName` `0.2.0` (unified at release). **versionCode only ever increases** (both at 8 now), otherwise
   `adb install -r` refuses to install as a downgrade.
 - Read the on-screen version from `BuildConfig.VERSION_NAME` — never hardcode the string.
 - The pairing payload format (three-line plain text) is a **two-sided contract**: the skill's generator and the
@@ -366,7 +378,8 @@ Verified only on the real hardware below; no other devices have been tested:
 - **Recognition output has no punctuation** (Paraformer whole-utterance decoding).
 - **Apps installed on the glasses cannot be uninstalled** (Rokid offers no uninstall path — factory reset only) — so
   settle on the name before installing.
-- **The phone app targets Android 11+**; the recognition model needs a one-time ~233MB download.
+- **The phone app targets Android 11+**; the speech recognition model needs a one-time ~233MB download (automatic on first launch) and the face model ~16.2MB (only after you tap download).
+- **The face library syncs manually**: on-phone cache + computer source of truth (`face.py` in the `lingjindu` skill); tap "Sync face library" on the same Wi-Fi — cross-network sync does not work; the phone-side match threshold (0.25) is one notch looser than the PC's (0.275) to absorb the cross-device alignment gap.
 - **frp is optional**: on the same LAN the phone only needs the LAN address; a tunnel is only needed across networks.
 
 ---
@@ -375,6 +388,7 @@ Verified only on the real hardware below; no other devices have been tested:
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (k2-fsa, Apache-2.0): the on-device speech recognition runtime.
 - [Paraformer](https://github.com/modelscope/paraformer) (ModelScope, Apache-2.0): the trilingual Chinese/Cantonese/English recognition model.
+- [GhostFaceNets](https://github.com/HamadYA/GhostFaceNets) (Mohamad Alansari et al., *GhostFaceNets: Lightweight Face Recognition Model From Cheap Operations*, IEEE Access 2023, **MIT License**): the phone-side face recognition model (`ghostface_fp32.onnx`, distributed via [Andes ModelZoo](https://github.com/andestech/ModelZoo), MIT). Suggested citation: Alansari, M., Abdul Hay, O., Javed, S., Shoufan, A., & Zweiri, Y. (2023). GhostFaceNets: Lightweight Face Recognition Model From Cheap Operations. *IEEE Access*, 11, 35429–35446. doi:10.1109/ACCESS.2023.3266200
 - [ModelScope](https://www.modelscope.cn/) (魔搭社区): hosts the model downloads and provides the domestic mirror — the **preferred download source** for the phone's recognition model.
 - [Hugging Face](https://huggingface.co/): hosts the model — the **fallback download source** when ModelScope is unreachable.
 - [Rokid Glasses](https://global.rokid.com/): this project is developed on top of them; not affiliated with Rokid.

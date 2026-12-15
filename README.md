@@ -59,6 +59,8 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 |---|---|---|---|
 | 眼镜里的真实画面 | 连接状态、当前 agent、最后一段对话 | 我说的右对齐、agent 说的左对齐，可滑动翻页 | 开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 保持长亮 / 配对项 |
 
+> 眼镜端另有 **tools（小工具）** 页（列表居中、伪 3D，首个工具「人脸识别或录入」）与 **face（人脸识别拍照）** 页（中央对焦框、静态无预览，拍完自动进 chat）。
+
 ### 手机端
 
 <div align="center">
@@ -69,7 +71,7 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 
 | 智能体 | 对话 | 设置 |
 |---|---|---|
-| **多 profile**：绑定的 agent、连接地址、API Key，长按卡片切换 | 长按圆钮录音直发，上滑可待确认、下滑可取消 | 显示偏好、眼镜设备与配对、识别模型下载状态、数据清理 |
+| **多 profile**：绑定的 agent、连接地址、API Key，长按卡片切换 | 长按圆钮录音直发，上滑可待确认、下滑可取消；「识别」可眼镜拍照 / 相机 / 相册选图识人 | 连接智能体方式（自动 / 仅局域网 / 仅外网）、显示偏好、眼镜设备与配对、识别模型下载、人脸库与同步、数据清理 |
 
 > 截图中设备地址与 API Key 已做脱敏处理。
 
@@ -122,10 +124,10 @@ cj-lingjindu/
 
 | 组件 | 跑在哪 | 干什么 |
 |------|--------|--------|
-| **眼镜端 App** | Rokid Glasses | 录语音、跑 VAD、把 WAV 推给手机、把回复与历史显示在镜片上；只认镜腿 4 个手势 |
-| **手机端 App** | Android 手机（Android 11+） | 蓝牙 client、跑本地 ASR、存会话与消息、管 Hermes agent 列表与地址 |
+| **眼镜端 App** | Rokid Glasses | 录语音、跑 VAD、把 WAV 推给手机、把回复与历史显示在镜片上；静默拍照回传（CameraX，手机发起或眼镜 tools → 人脸识别页发起）、显示人脸识别结果；只认镜腿 4 个手势 |
+| **手机端 App** | Android 手机（Android 11+） | 蓝牙 client、跑本地 ASR 与人脸识别（本地人脸库缓存）、存会话与消息、管 Hermes agent 列表与地址 |
 | **Hermes API server** | 家里那台电脑 | 真正干活的大脑：收消息、跑 Agent、回包 |
-| **配对二维码 skill** | Hermes Agent 侧 | 从本机 `.env` 取 key，生成手机 App 能扫的三行码 |
+| **lingjindu skill** | Hermes Agent 侧 | 从本机 `.env` 取 key 生成三行配对码；电脑端人脸库录入；「开始人脸库同步」时起临时 HTTP 服务给手机拉/推人脸库 |
 
 ### 数据流（一次完整提问）
 
@@ -153,6 +155,11 @@ cj-lingjindu/
 | 12/13 SESSION_LIST | 眼镜↔手机 | 眼镜设置页列最近 10 条会话 |
 | 14 SET_SESSION | 眼镜→手机 | 切换会话（空 id = 开始新会话） |
 | 15/16 PAIR_REQ / PAIR_ACK | 眼镜→手机 / 手机→眼镜 | 配对邀请通道（独立 UUID），只交换一次配对凭证 |
+| 17 PROGRESS | 手机→眼镜 | `{phase}` = thinking / tool / replying / idle（过程进度阶段行） |
+| 18 TAKE_PHOTO | 手机→眼镜 | 让眼镜静默拍照（requestId 由手机分配） |
+| 19 PHOTO | 眼镜→手机 | 拍到的 JPEG 字节（requestId 同上） |
+| 20 IMAGE | 手机→眼镜 | `{id, ts, img}` 灰度小图 base64，眼镜 chat 显示缩略图 |
+| 21 FACE | 手机→眼镜 | `{id, result}` 人脸识别结果（`face.match\|姓名` / `face.unknown` / `face.noface` / `face.error\|原因`），挂在对应图片消息下；HISTORY 每行第 6 项也带它 |
 
 ---
 
@@ -224,21 +231,27 @@ adb -s <手机> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 
 ### 6. 开始用
 
-**眼镜端**（三个逻辑页，镜腿 4 个手势）：
+**眼镜端**（五个逻辑页，镜腿 4 个手势）：
 
 | 页面 | 单击 | 双击 | 前滑 | 后滑 |
 |------|------|------|------|------|
-| **home** | 开始录音（未连手机/无智能体 → 只提示不录） | 退出灵津渡 | 进设置 | 打开 chat |
-| **chat** | 再录一段 | 不在底部→回到底部；在底部→回 home | 往更早翻（到头再要一页） | 往更新翻 |
+| **home** | 进入 chat | 退出灵津渡 | 进设置 | 进小工具 |
+| **chat** | 开始录音 / 录音中停录发送（未连手机或无智能体 → 只提示不录） | 不在底部→回到底部；在底部→回 home | 往更早翻（到头再要一页） | 往更新翻 |
+| **tools** | 进入选中工具 | 回 home | 选项向上 | 选项向下 |
+| **face** | 拍照并发给手机（拍完自动进 chat） | 回 tools | — | — |
 | **settings** | 进入 / 确认 | 返回上层 | 选项向上 | 选项向下 |
 
-设置页 5 项：开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 保持长亮 / 配对项。
+设置页 6 项：开始新会话 / 选择会话 / 当前智能体 / 自动停录 / 保持长亮 / 配对项。
 
-**手机端**（对话 / 智能体 / 设置三页）：
+**眼镜端人脸识别**：home 后滑进 tools → 单击「人脸识别或录入」→ face 页（静态对焦框）单击拍照 → 自动进 chat 等结果；缩略图下方显示识别结果（命中显示姓名，未录入显示小字「可在手机端录入」），home「最后对话」也显示 `人脸识别结果：XXX`。
+
+**手机端**（底部 5 格：智能体 / 占位 / 中间话筒圆钮 / 识别 / 设置）：
 
 - 中间圆钮**长按录音**，松手直接发出去；**上滑抬起**进待确认对话框（可改再发）；**下滑抬起**取消这次输入。
-- 「智能体」页管 agent 列表，「设置」页管显示主题、语言、会话时间显示方式、眼镜设备、ASR 模型、数据清理。
-- 识别模型**不捆在 APK 里**，首次启动自动从 ModelScope（优先）/ HuggingFace（兜底）下载约 233MB 到应用私有目录；下完之前语音功能禁用。
+- 「智能体」页管 agent 列表；「识别」按来源（眼镜拍照 / 手机相机 / 相册）拍一张照片本地认人——先下载人脸识别模型（GhostFaceNets，约 16.2MB，ModelScope 优先），命中手机本地人脸库就在图下显示姓名，未录入的图下出「人脸入库」按钮（填人名 / 备注存入手机本地库）。
+- 「设置」页首卡是「连接智能体方式」（自动 / 仅局域网 / 仅外网），下面还有主题与语言、会话时间显示方式、眼镜设备、ASR 模型、人脸识别模型（下载 / 删除 / 同步人脸库）、数据清理。
+- 人脸库以**电脑端为真源**：手机本地缓存一份；同一 Wi-Fi 下在「人脸识别模型」卡点「同步人脸库」→ 给当前 agent 发「开始人脸库同步」→ agent 起临时 HTTP 服务 → 手机带 key 上传新录入的 dirty 并拉增量（revision 定序，删除用墓碑下发）。电脑端录入用 `lingjindu` skill（`hermes/skills/lingjindu/scripts/face.py`）。
+- 语音识别模型**不捆在 APK 里**，首次启动自动从 ModelScope（优先）/ HuggingFace（兜底）下载约 233MB 到应用私有目录；下完之前语音功能禁用。
 
 ---
 
@@ -259,9 +272,9 @@ adb -s <手机> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 
 | 路径 | 是什么 |
 |------|--------|
-| [`glasses/`](glasses/) | 眼镜端原生 App：`MainActivity` 页面状态机、`Temple` 镜腿手势、`Recorder` 录音+VAD、`Link` 蓝牙 server、`HomeScreen` 三个逻辑页 |
-| [`phone/`](phone/) | 手机端原生 App：`App.kt` 全量状态与动作、`Pages` 三页 UI、`Db` SQLite（agent/session/message）、`Net` HTTP、`ModelDownloader` 模型下载、`ScanOverlay` 扫码 |
-| [`hermes/`](hermes/) | 分发给 Hermes Agent 的 skill（生成配对二维码），仓库是分发源，profile 目录是运行副本 |
+| [`glasses/`](glasses/) | 眼镜端原生 App：`MainActivity` 页面状态机、`Temple` 镜腿手势、`Recorder` 录音+VAD、`Link` 蓝牙 server、`SilentPhoto`/`CaptureService` 拍照、`HomeScreen` 五个逻辑页（home/chat/tools/face/settings） |
+| [`phone/`](phone/) | 手机端原生 App：`App.kt` 全量状态与动作、`Pages` 三页 UI、`Db` SQLite（agent/session/message/step + 本地人脸库）、`Net` HTTP、`ModelDownloader` 模型下载、`FaceRecognizer` 人脸识别、`ScanOverlay` 扫码 |
+| [`hermes/`](hermes/) | 分发给 Hermes Agent 的 `lingjindu` skill（配对二维码 + 电脑端人脸库 `face.py` + 同步服务 `sync_server.py`）；仓库是分发源，profile 目录是运行副本 |
 
 ---
 
@@ -277,7 +290,7 @@ cd phone && env -u ANDROID_HOME ./gradlew :app:assembleDebug
 phone/fetch-deps.sh      # 拉 sherpa-onnx AAR（55MB）；模型已改为运行时下载，不再打进 APK
 ```
 
-- 两端 `versionName` 统一 `0.1.0`；**versionCode 只增不减**（眼镜 2 / 手机 1），否则 `adb install -r` 判降级拒装。
+- 两端 `versionName` 当前都是 `0.2.0`（发版时统一）；**versionCode 只增不减**（现两端都是 8），否则 `adb install -r` 判降级拒装。
 - 屏上版本号一律读 `BuildConfig.VERSION_NAME`，别写死字符串。
 - 改 payload 格式（配对码三行文本）是**双边契约**：skill 的生成脚本与手机端 `App.kt` 的 `pair()` 必须同时改。
 
@@ -325,7 +338,8 @@ GitHub Release。签名密钥放在仓库 Secret 里
 - **VAD 阈值依赖环境**：眼镜若有 AGC，噪底会随环境漂，表现是「越吵越难停」。只在安静房间实测过。
 - **识别结果没有标点**（Paraformer 整段识别输出）。
 - **眼镜上装过的应用卸不掉**（Rokid 不提供卸载接口，只能恢复出厂）——名字定了再装。
-- **手机端只做 Android 11+**；识别模型约 233MB 需要一次下载。
+- **手机端只做 Android 11+**；语音识别模型约 233MB、人脸识别模型约 16.2MB 需要下载（语音模型首次启动自动下，人脸模型点了下载才下）。
+- **人脸库要手动同步**：手机本地库 + 电脑真源（`lingjindu` skill 的 `face.py`）；同一 Wi-Fi 下在设置页点「同步人脸库」才换数据，跨网同步不了；手机端匹配阈值 0.25 比电脑端 0.275 放宽一档（抵跨端对齐差）。
 - **frp 是可选的**：手机与电脑同局域网时只用内网地址即可，跨网才需要穿透。
 
 ---
@@ -334,6 +348,7 @@ GitHub Release。签名密钥放在仓库 Secret 里
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（k2-fsa，Apache-2.0）：端侧语音识别运行时。
 - [Paraformer](https://github.com/modelscope/paraformer)（ModelScope，Apache-2.0）：中英粤语三语识别模型。
+- [GhostFaceNets](https://github.com/HamadYA/GhostFaceNets)（Mohamad Alansari 等，*GhostFaceNets: Lightweight Face Recognition Model From Cheap Operations*，IEEE Access 2023，**MIT License**）：手机端人脸识别模型（`ghostface_fp32.onnx`，经 [Andes ModelZoo](https://github.com/andestech/ModelZoo) 分发，MIT）。引用格式示例：Alansari, M., Abdul Hay, O., Javed, S., Shoufan, A., & Zweiri, Y. (2023). GhostFaceNets: Lightweight Face Recognition Model From Cheap Operations. *IEEE Access*, 11, 35429–35446. doi:10.1109/ACCESS.2023.3266200
 - [魔搭社区 ModelScope](https://www.modelscope.cn/)：提供模型下载托管与国内镜像，手机端识别模型的**首选下载源**。
 - [Hugging Face](https://huggingface.co/)：提供模型托管，手机端识别模型的**兜底下载源**（ModelScope 不可达时自动切换）。
 - [Rokid Glasses](https://global.rokid.com/)：本项目在其上做二次开发，与 Rokid 无隶属关系。

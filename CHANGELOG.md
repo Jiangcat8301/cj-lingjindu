@@ -5,8 +5,83 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **v0.1.4**（两端 `versionName` 均为 `0.1.4`，`versionCode` 均为 6）。最近已发布版本是 v0.1.3。
+当前版本 **v0.2.0**（两端 `versionName` `0.2.0` / `versionCode` 8）。最近已发布版本是 v0.1.4。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
+
+## [v0.2.0] — 2026-12-16
+
+两端 `versionName` 统一为 `0.2.0`，`versionCode` 各自到 8（眼镜 7 → 8，手机此前已是 8）。
+
+### Added — 手机端
+
+- **拍照识人（人脸识别）**：底部导航改为 5 格（智能体 / 占位 / 中间话筒圆钮 / 识别 / 设置；四个图标用设计稿 SVG 路径进 `Icons.kt`）。点「识别」——
+  人脸识别模型未下载时先提示下载（`ghostface_fp32.onnx`，16.2MB，ModelScope 优先 / GitHub 兜底，可取消、可删除）；
+  已下载则三选一来源：眼镜拍照（仅眼镜已连接可选）/ 手机相机 / 从相册选择。
+  - 本地管线：ML Kit 人脸检测（bundled，最大脸 + 5 点关键点）→ 5 点 Umeyama 对齐 112×112 → ONNX Runtime 跑 `ghostface_fp32.onnx`（512 维 L2 归一化）。
+  - 图片进 chat 成用户气泡（最大 50vw、2px 内边距、圆角、点击全屏放大），识别中叠 0.5 透明度遮罩 +「识别中」，完成后图片下方显示结果。
+  - SQLite v5：`message` 加 `img_path / img_bytes / face_task / face_result`（图片落 `filesDir/face_img/`，字节数计入磁盘占用与各处清理）；设置页新增「人脸识别模型」卡（已下载/未下载 + 下载进度/删除）。
+- **手机本地人脸库（SQLite v6）**：新增表 `face_person` / `face_template`（带 dirty 标记与 revision，电脑端为真源）。
+  识别时与本地库模板逐个算 cos 取最大值（阈值 0.25，比电脑端 0.275 放宽一档以抵消手机 ML Kit 与电脑 SCRFD 对齐差）→ 命中在图片下方显示姓名；
+  未录入（`face.unknown`）不再显示「未录入」文字，改为图片下方「人脸入库」按钮 → 弹窗「人名」（单行）+「备注」（多行，默认约 5 行高、最多 10 行，选填）→「放弃 / 确认」→ 写入本地库（同名追加模板、cos ≥ 0.80 判重复不收、每人最多 10 个模板），结果随即改成姓名。
+- **设置页「人脸识别模型」卡加同步区**：显示「上次同步」（仅同步成功后写，没同步过显示「尚未同步」）、「本地库人数」（按 `person_id` 去重）与「同步人脸库」按钮；
+  同步中按钮 disable 并显示转圈 +「正在同步…」，后台执行不阻断其它操作。流程：同一 Wi-Fi 下先探内网 `/health`，不通则提示需同一 Wi-Fi；
+  通了就给当前 agent 发固定消息「开始人脸库同步」→ 解析其回复里的 `{"sync":{"ready":true,"host":…,"port":…}}` → 带 `API_SERVER_KEY` POST `http://host:port/sync`（上传本地 dirty + 按 `since` 拉增量）→ 写回本地库。
+- **设置页首卡「连接智能体方式」**：分段「自动 / 仅局域网 / 仅外网」+ 一行说明。「自动」= 原逻辑（探活内网、内网优先、外网兜底）；
+  选「仅局域网」或「仅外网」时只尝试选定地址（该 agent 只注册了一种地址时自动回落「自动」逻辑）。配置存 DataStore，切换时清选路缓存。
+
+### Added — 眼镜端
+
+- **静默拍照回传手机**：新帧 `T_TAKE_PHOTO = 18`（手机 → 眼镜，带 requestId）、`T_PHOTO = 19`（眼镜 → 手机，JPEG 字节）。
+  眼镜端接 CameraX（自定义 `CameraSelector`，因为眼镜相机不上报 `LENS_FACING`）+ `foregroundServiceType="camera"` 常驻前台服务（`CaptureService` / `SilentPhoto`），
+  屏幕熄灭/后台时也能拍；`AndroidManifest` 补 `CAMERA` 权限（安装后首次需授权或 `pm grant`）。
+- **chat 页缩略图**：新帧 `T_IMAGE = 20`（手机 → 眼镜，`{id, ts, img}` base64 灰度小图）；`T_HISTORY` 每行加第 5 项 `img`；
+  眼镜端按「亮度 → 绿色 alpha」叠 `0xFF8CFFB0` 绘制（`filesDir/chat_img/`，SharedPreferences 只存文件名）。
+- **5 页状态机与交互改版**：`home / chat / settings / tools / face` 五页。**home 单击改为进 chat**（录音入口挪到 chat 单击），
+  **home 后滑进小工具页 tools**（原先后滑是 chat），前滑仍进 settings；home 底部操作说明同步改。
+- **tools（小工具）页**：竖排每行 `图标 名称`，**选中项固定在安全区正中**，其余项按离中心距离逐级缩小并变暗（伪 3D；不反白：选中亮绿、未选中暗绿）；
+  前滑选中项上移、后滑下移、单击进入、**双击回 home**。首个工具「人脸识别或录入」，图标用手机端同一份人脸识别 SVG（眼镜端新增 `Icons.kt`）。
+- **face（人脸识别拍照）页**：屏幕中央静态对焦框（四角括号）+ 底部两行 `单击拍照识别` / `双击返回`；**不做相机预览**（镜片本身透明）。
+  单击 → `SilentPhoto` 拍一张（最长边 1280 / JPEG q80，不裁剪）→ `T_PHOTO` 发手机 → **拍完自动切 chat 页**；未连手机停留本页提示 `需连接手机`；**双击回 tools**。
+- **人脸识别结果回显到眼镜**：新帧 `T_FACE = 21`（手机 → 眼镜，`{id, result}`），`T_HISTORY` 每行加第 6 项 `face`。
+  chat 图片缩略图下方显示一行结果：命中显示姓名（亮绿）、`face.unknown` 显示小字 `可在手机端录入`、`未检测到人脸`、`识别失败`；
+  **home「最后对话」**在最后一条是带图消息时显示 `人脸识别结果：XXX`（姓名 / 未录入 / 未检测到人脸 / 识别失败 / 识别中…）。
+  手机端在识别完成（以及手机端「人脸入库」改名后）经 `T_FACE` 推给眼镜，历史重拉也带结果。
+
+### Fixed — 眼镜端
+
+- **眼镜拍的照片顺时针歪 90°**（眼镜缩略图与手机端成图都歪）：`SilentPhoto.compress` 用 `BitmapFactory.decodeFile` 重编码会把 CameraX
+  写在临时文件 EXIF 里的旋转丢掉 → 现先读 `ExifInterface` 的 `TAG_ORIENTATION` 把像素转正后再缩放/压缩。
+- **识别结果行被挤出视口**：`onImage` / `onFace` 让最后一条消息变高后 LazyColumn 不会自动再到底 → 若当前停在底部则重新滚到底。
+
+### Added — Hermes skill（`hermes/skills/lingjindu/`）
+
+- **电脑端人脸库（真源）**：新增 `scripts/face.py`（`check` / `init` / `enroll` / `list`）——SCRFD det_500m → 5 点对齐 112×112 → GhostFaceNets fp32，
+  SQLite `face.db`（`person` / `template` / `meta`，`library_revision`）。数据落执行该 skill 的 agent workspace 下 `cj-lingjindu/`
+  （`--root` > 环境变量 `CJ_LINGJINDU_DIR` > `<cwd>/cj-lingjindu`；同机多 profile 可共用一份）。`init` 幂等建 venv / 下模型（sha256 校验）/ 建库；
+  `enroll` 支持 `--note`、`--pick N`（多脸照片按人脸框左边缘从左到右取第 N 张）、`--force`；同人 cos ≥ 0.80 判重复不收、命中他人 ≥ 0.275 报 `conflict_with_existing`；每人最多 10 个模板（超了删最旧）。
+- **按需同步服务**：新增 `scripts/sync_server.py`（纯标准库，无需 venv python）：`--detach` 脱离会话后台启动临时 HTTP（`DETACHED_PROCESS`，系统分配空闲端口，
+  无连接 30s / 最长 120s 自动退出，处理完一次成功 `POST /sync` 即退）；`POST /sync` 用本机 hermes `.env` 里的 `API_SERVER_KEY`（Bearer）鉴权，
+  合并上传的 dirty 并按 `since` 下发增量（含墓碑 `deleted=1`、`merged` 改名映射）；agent 收到「开始人脸库同步」消息时按 skill 原样回传它打印的 `{"sync":{...}}` JSON。
+- SKILL.md：description / When to Use 扩到人脸录入与同步，新增「人脸库同步」章节（命令、回执格式、协议、合并规则、坑）。
+
+### Fixed — 手机端
+
+- **ONNX Runtime 与 sherpa-onnx 的 `libonnxruntime.so` 冲突**（真机 `dlopen: cannot locate symbol "OrtGetApiBase"` → `face.error|model`）：
+  取 Maven `onnxruntime-android:1.20.0` AAR 把 `.so` 改名成 `libortface.so` 重打包成本地 AAR（`phone/app/libs/ortface/`），两个运行时以不同 soname 共存（APK +17.5MB）。
+
+## [v0.1.5] — 2026-12-15
+
+两端 `versionName` 从 `0.1.4` 各升 0.0.1 到 `0.1.5`，`versionCode` 各自 +1（6 → 7）。
+
+### Added — 眼镜端
+
+- **home 页标题右侧日期时间**：标题行右侧加两行右对齐文字，上行为当前日期 `yyyy.mm.dd (星期几)`
+  （10sp 暗绿），下行为当前时间 `HH:mm`（24 小时制，16sp 亮绿），每秒刷新；两行总高对齐左侧
+  「灵津渡」标题字高（与 HTML 模拟器 `glasses/ui-emulator` 布局一致）。
+
+### Changed — 眼镜端
+
+- **安全区改为上 30px（20dp）/ 下 80px（53dp）**：home / chat / settings 三页同步（原为上 50px / 下 100px）。
 
 ## [v0.1.4] — 2026-12-15
 
@@ -263,6 +338,7 @@ v0.1.1 之后的工作：两端 `versionName` 统一升到 `0.1.3`，`versionCod
 - 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
   与同名 AIUI 版是两套实现，别混。
 
+[v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5
 [v0.1.4]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4
 [v0.1.3]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0

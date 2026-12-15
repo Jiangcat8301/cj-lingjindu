@@ -2,22 +2,28 @@ package com.youthimpacthub.lingjindu.rokid
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,8 +46,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -51,13 +65,17 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
 
 /**
  * 眼镜端 home 页（默认页）。
  *
  * 显示规格：480×640 单绿 Micro LED，密度 240dpi → 1dp = 1.5px。
  * 下面的尺寸都按「真机 px」写，括注里给出 dp（= px × 2/3）。
- * 安全区：上下各 50px（33dp）不放任何内容。
+ * 安全区：上 30px（20dp）、下 80px（53dp）不放任何内容。
  * 设计真源：glasses/project-ai-md/Design.md
  */
 private val Green = Color(0xFF8CFFB0)      // 亮绿：主文字
@@ -85,16 +103,24 @@ fun HomeScreen(state: HomeUiState = HomeUiState()) {
         Modifier
             .fillMaxSize()
             .background(Color.Black)   // 黑 = 不发光 = 透明
-            // 安全区：顶 50px（33dp）、底 100px（67dp）
-            .padding(start = 18.dp, end = 18.dp, top = 33.dp, bottom = 67.dp),
+            // 安全区：顶 30px（20dp）、底 80px（53dp）
+            .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 53.dp),
     ) {
-        Text(
-            "灵津渡",
-            color = Green,
-            fontSize = 26.sp,          // 40px
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 4.sp,     // 0.16em
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "灵津渡",
+                color = Green,
+                fontSize = 26.sp,          // 40px
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 4.sp,     // 0.16em
+                lineHeight = 27.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            HomeClock()
+        }
         Spacer(Modifier.height(6.dp)) // 10px
         Row(verticalAlignment = Alignment.Bottom) {
             Text("手机 ", color = GreenDim, fontSize = 13.sp)      // 20px
@@ -152,14 +178,39 @@ fun HomeScreen(state: HomeUiState = HomeUiState()) {
         HorizontalDivider(color = GreenLine, thickness = 1.dp)
         Column(Modifier.padding(top = 8.dp, bottom = 4.dp)) {
             Text(
-                opsLine("单击", "开始说话", "双击", "退出灵津渡"),
+                opsLine("单击", "进入对话", "双击", "退出灵津渡"),
                 color = GreenDim, fontSize = 12.sp, lineHeight = 19.sp,
             )
             Text(
-                opsLine("前滑", "进入设置", "后滑", "打开对话"),
+                opsLine("前滑", "进入设置", "后滑", "打开小工具"),
                 color = GreenDim, fontSize = 12.sp, lineHeight = 19.sp,
             )
         }
+    }
+}
+
+/** home 标题右侧时钟：上=日期 yyyy.mm.dd (星期几) 小字，下=时间 HH:mm 稍大，右对齐；每秒刷新 */
+@Composable
+private fun HomeClock() {
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L - System.currentTimeMillis() % 1000L)
+            now = LocalDateTime.now()
+        }
+    }
+    val date = remember(now.toLocalDate()) {
+        now.format(DateTimeFormatter.ofPattern("yyyy.MM.dd (EEEE)", Locale.SIMPLIFIED_CHINESE))
+    }
+    Column(horizontalAlignment = Alignment.End) {
+        Text(date, color = GreenDim, fontSize = 10.sp, lineHeight = 10.sp, maxLines = 1)
+        Spacer(Modifier.height(1.dp))
+        Text(
+            now.format(DateTimeFormatter.ofPattern("HH:mm")),
+            color = Green,
+            fontSize = 16.sp,
+            lineHeight = 16.sp,
+        )
     }
 }
 
@@ -266,9 +317,9 @@ fun ChatScreen(
 
     Column(
         Modifier.fillMaxSize().background(Color.Black)
-            // 安全区：顶 50px（33dp）、底 100px（67dp）
+            // 安全区：顶 30px（20dp）、底 80px（53dp）
             // 左右不留外边距 → 消息区可以占满整屏宽（100vw）
-            .padding(top = 33.dp, bottom = 67.dp),
+            .padding(top = 20.dp, bottom = 53.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 🤖 智能体图标（单绿屏上 emoji 可能渲染成方框 → 见下方 AGENT_ICON 常量）
@@ -321,6 +372,37 @@ fun ChatScreen(
                                     modifier = Modifier.padding(end = 6.dp, bottom = 2.dp),
                                 )
                             }
+                            if (m.img.isNotBlank()) {
+                                val ctx = LocalContext.current
+                                val bmp = remember(m.img) {
+                                    android.graphics.BitmapFactory.decodeFile(History.imgFile(ctx, m.img).absolutePath)
+                                }
+                                if (bmp != null) {
+                                    // 手机生成的白底 + alpha=亮度 PNG → tint 绿色后 alpha 当亮度 = 单绿灰度图（高 ≤100px）
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(Green),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .border(1.dp, GreenBorder, RoundedCornerShape(10.dp))
+                                            .padding(2.dp)
+                                            .heightIn(max = 66.dp)
+                                            .widthIn(max = 120.dp),
+                                    )
+                                }
+                                val ft = faceText(m.face)
+                                if (ft.isNotBlank()) {
+                                    val hit = m.face.startsWith("face.match|")
+                                    Text(
+                                        ft,
+                                        color = if (hit) Green else GreenDim,
+                                        fontSize = if (hit) 13.sp else 11.sp,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+                                    )
+                                }
+                            } else {
                             Text(
                                 m.text,
                                 color = GreenDim,
@@ -332,6 +414,7 @@ fun ChatScreen(
                                     .border(1.dp, GreenBorder, RoundedCornerShape(10.dp))
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
+                            }
                         }
                     } else {
                         Text(
@@ -451,7 +534,7 @@ data class SettingsUiState(
 fun SettingsScreen(state: SettingsUiState = SettingsUiState()) {
     Column(
         Modifier.fillMaxSize().background(Color.Black)
-            .padding(start = 18.dp, end = 18.dp, top = 33.dp, bottom = 67.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 53.dp),
     ) {
         Text(
             if (state.sub.isEmpty()) "设置" else when (state.sub) {
@@ -637,4 +720,116 @@ private fun WaitingSpinner() {
             style = Stroke(width = 2.dp.toPx()),
         )
     }
+}
+
+/** 小工具列表：名称 + 图标（下标与 MainActivity.toolsTap 的分支对应）。 */
+val TOOLS: List<Pair<String, ImageVector>> = listOf("人脸识别或录入" to Ic.face)
+
+/**
+ * tools 页（小工具）：竖排列表，选中项固定在安全区正中，其余项按离中心的距离逐级缩小变暗（伪 3D）。
+ * 前滑 = 选中项上移一行；后滑 = 下移一行；单击 = 进入；双击 = 回 home。
+ */
+@Composable
+fun ToolsScreen(sel: Int = 0) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            // 安全区：顶 30px（20dp）、底 80px（53dp）
+            .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 53.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        TOOLS.forEachIndexed { i, (name, icon) ->
+            val d = (i - sel).toFloat()
+            val off by animateDpAsState(targetValue = 68.dp * d, label = "toolOff")
+            val scale by animateFloatAsState(
+                targetValue = (1f - 0.18f * abs(d)).coerceAtLeast(0.5f), label = "toolScale",
+            )
+            val alpha by animateFloatAsState(
+                targetValue = (1f - 0.32f * abs(d)).coerceAtLeast(0.2f), label = "toolAlpha",
+            )
+            Row(
+                Modifier
+                    .offset(y = off)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        this.alpha = alpha
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    icon, contentDescription = null,
+                    tint = if (i == sel) Green else GreenDim,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    name,
+                    color = if (i == sel) Green else GreenDim,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 人脸识别拍照页：静态对焦框居中（镜片本身透明 + 不做相机预览），底部两行操作说明。
+ * 单击 = 拍照并发给手机（拍完自动跳 chat 页）；双击 = 回 tools 页。
+ */
+@Composable
+fun FaceCaptureScreen(notice: String = "") {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .padding(top = 20.dp, bottom = 53.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 对焦框：四角括号（单绿屏只描边不填充）
+        Canvas(Modifier.size(150.dp)) {
+            val arm = 26.dp.toPx()
+            val w = 2.dp.toPx()
+            val m = w / 2
+            val r = size.width - m
+            val b = size.height - m
+            drawLine(Green, Offset(m, arm), Offset(m, m), w)
+            drawLine(Green, Offset(m, m), Offset(arm, m), w)
+            drawLine(Green, Offset(r - arm, m), Offset(r, m), w)
+            drawLine(Green, Offset(r, m), Offset(r, arm), w)
+            drawLine(Green, Offset(m, b - arm), Offset(m, b), w)
+            drawLine(Green, Offset(m, b), Offset(arm, b), w)
+            drawLine(Green, Offset(r - arm, b), Offset(r, b), w)
+            drawLine(Green, Offset(r, b), Offset(r, b - arm), w)
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (notice.isNotBlank()) {
+                Text(
+                    notice, color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+            Text("单击拍照识别", color = GreenDim, fontSize = 12.sp, lineHeight = 18.sp)
+            Text("双击返回", color = GreenDim, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+/** 手机端回传的人脸识别结果 → 眼镜 chat 缩略图下的一行文字（空串 = 不显示）。 */
+private fun faceText(r: String): String = when {
+    r.startsWith("face.match|") -> r.substringAfter("|")
+    r == "face.unknown" -> "可在手机端录入"
+    r == "face.noface" -> "未检测到人脸"
+    r.startsWith("face.error") -> "识别失败"
+    else -> ""
+}
+
+/** home「最后对话」用的人脸结果文案（比 chat 行短）：空结果 = 还在识别。 */
+fun faceResultLine(r: String): String = when {
+    r.startsWith("face.match|") -> r.substringAfter("|")
+    r == "face.unknown" -> "未录入"
+    r == "face.noface" -> "未检测到人脸"
+    r.startsWith("face.error") -> "识别失败"
+    else -> "识别中…"
 }

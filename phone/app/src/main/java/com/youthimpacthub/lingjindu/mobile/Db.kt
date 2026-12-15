@@ -45,7 +45,18 @@ data class Session(
     val bytes: Long = 0,
 )
 
-data class Msg(val id: Long, val role: String, val content: String, val ts: Long)
+data class Msg(
+    val id: Long,
+    val role: String,
+    val content: String,
+    val ts: Long,
+    /** 图片消息的本地图片文件路径（空 = 纯文本消息） */
+    val imgPath: String = "",
+    /** 人脸识别任务 id（空 = 无任务） */
+    val faceTask: String = "",
+    /** 人脸识别结果：tf() 的 key（空 = 还在识别中） */
+    val faceResult: String = "",
+)
 
 /** 过程步骤事件（只有事件与耗时，不存 reasoning 文本/工具参数/结果） */
 data class Step(
@@ -62,11 +73,36 @@ data class Step(
     val ts: Long,
 )
 
+/** 手机本地人脸库：待同步给电脑的人（person + 它的模板向量） */
+class FaceDirtyPerson(
+    val personId: String,
+    val name: String,
+    val note: String,
+    val templates: List<FloatArray>,
+)
+
+/** 电脑端下发/合并回来的一个人（revision 定序；deleted=1 是墓碑） */
+class FaceSyncPerson(
+    val personId: String,
+    val name: String,
+    val note: String,
+    val revision: Int,
+    val updatedAt: String,
+    val deleted: Boolean,
+    val templates: List<FloatArray>,
+)
+
+/** 人脸库匹配常量：手机 ML Kit 对齐 vs 电脑 SCRFD 对齐约差 0.024 cos → 阈值比电脑端 0.275 放宽一档 */
+const val FACE_MODEL_PREFIX = "ghostface_fp32"
+const val FACE_MATCH_T = 0.25f
+const val FACE_DUP_T = 0.80f
+const val FACE_MAX_TEMPLATES = 10
+
 /**
  * 会话与智能体落 SQLite（Android 11 = SQLite 3.22：没有 UPSERT / 窗口函数 / STRICT）。
  * 时间显示方式、5 分钟分批复盘是渲染层偏好，存在 DataStore，不进这里。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -86,11 +122,30 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
         )
         db.execSQL(
             "CREATE TABLE message(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, " +
-                "role TEXT NOT NULL, content TEXT NOT NULL, ts INTEGER NOT NULL)"
+                "role TEXT NOT NULL, content TEXT NOT NULL, ts INTEGER NOT NULL, " +
+                "img_path TEXT NOT NULL DEFAULT '', img_bytes INTEGER NOT NULL DEFAULT 0, " +
+                "face_task TEXT NOT NULL DEFAULT '', face_result TEXT NOT NULL DEFAULT '')"
         )
         db.execSQL("CREATE INDEX idx_message_session ON message(session_id, id)")
         db.execSQL("CREATE INDEX idx_session_agent ON session(agent_id, updated_at DESC)")
         createStepTable(db)
+        createFaceTables(db)
+    }
+
+    /** 本地人脸库（电脑端为真源；dirty=1 表示还没同步给电脑）。 */
+    private fun createFaceTables(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE face_person(person_id TEXT PRIMARY KEY, name TEXT NOT NULL, " +
+                "note TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0, " +
+                "updated_at TEXT NOT NULL DEFAULT '', deleted INTEGER NOT NULL DEFAULT 0, " +
+                "dirty INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL(
+            "CREATE TABLE face_template(id INTEGER PRIMARY KEY AUTOINCREMENT, person_id TEXT NOT NULL, " +
+                "model_version TEXT NOT NULL, embedding BLOB NOT NULL, created_at INTEGER NOT NULL, " +
+                "dirty INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL("CREATE INDEX idx_face_template_person ON face_template(person_id)")
     }
 
     private fun createStepTable(db: SQLiteDatabase) {
@@ -122,6 +177,17 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
             // 2026-12-15：过程步骤事件表（只有事件与耗时，切换会话不丢进度信息）
             createStepTable(db)
         }
+        if (oldVersion < 5) {
+            // 2026-12-15：聊天图片消息 + 人脸识别任务（图片落本地文件，字节数计入占用）
+            db.execSQL("ALTER TABLE message ADD COLUMN img_path TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE message ADD COLUMN img_bytes INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE message ADD COLUMN face_task TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE message ADD COLUMN face_result TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 6) {
+            // 2026-12-16：手机本地人脸库（入库 / 识别比对 / 与电脑真源同步）
+            createFaceTables(db)
+        }
     }
 
     private fun agentRow(c: android.database.Cursor) = Agent(
@@ -135,7 +201,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
     private val AGENT_COLS =
         "id,name,base,api_key,intro,is_activated,base_lan,base_wan,alias,note," +
             "(SELECT IFNULL(SUM(s.ctx_tokens),0) FROM session s WHERE s.agent_id=agent.id)," +
-            "(SELECT IFNULL(SUM(LENGTH(CAST(m.content AS BLOB))),0) FROM message m " +
+            "(SELECT IFNULL(SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes),0) FROM message m " +
             "JOIN session s ON s.id=m.session_id WHERE s.agent_id=agent.id)"
 
     fun agents(): List<Agent> = readableDatabase.rawQuery(
@@ -210,7 +276,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
         "SELECT s.id, s.agent_id, s.updated_at, " +
             "IFNULL((SELECT content FROM message WHERE session_id=s.id ORDER BY id DESC LIMIT 1),''), " +
             "s.ctx_tokens, " +
-            "IFNULL((SELECT SUM(LENGTH(CAST(m.content AS BLOB))) FROM message m WHERE m.session_id=s.id),0) " +
+            "IFNULL((SELECT SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes) FROM message m WHERE m.session_id=s.id),0) " +
             "FROM session s WHERE s.agent_id=? ORDER BY s.updated_at DESC",
         arrayOf(agentId),
     ).use { c ->
@@ -291,16 +357,67 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
         }
     }
 
+    /** 图片消息（content 用占位文本「[图片]」；图片文件与字节数稍后由 setMessageImage 回填）。 */
+    fun addImageMessage(sessionId: String, taskId: String, content: String, ts: Long = System.currentTimeMillis()): Long {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = android.content.ContentValues().apply {
+                put("session_id", sessionId)
+                put("role", "user")
+                put("content", content)
+                put("ts", ts)
+                put("face_task", taskId)
+            }
+            val id = db.insert("message", null, cv)
+            db.execSQL("UPDATE session SET updated_at=? WHERE id=?", arrayOf<Any>(ts, sessionId))
+            db.setTransactionSuccessful()
+            return id
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 图片消息落盘后回填本地路径与字节数（磁盘占用按它算）。 */
+    fun setMessageImage(id: Long, path: String, bytes: Long) =
+        writableDatabase.execSQL(
+            "UPDATE message SET img_path=?, img_bytes=? WHERE id=?",
+            arrayOf<Any>(path, bytes, id),
+        )
+
+    /** 写入人脸识别结果（按任务 id 找消息）。 */
+    fun setFaceResult(taskId: String, result: String) =
+        writableDatabase.execSQL(
+            "UPDATE message SET face_result=? WHERE face_task=?",
+            arrayOf<Any>(result, taskId),
+        )
+
+    /** 有图片的消息 id（清缓存时删图片文件用）：按会话 / 按 agent / 全部。 */
+    fun imageIdsOfSession(sessionId: String): List<Long> = imageIds(
+        "SELECT id FROM message WHERE session_id=? AND img_path<>''", arrayOf(sessionId),
+    )
+
+    fun imageIdsOfAgent(agentId: String): List<Long> = imageIds(
+        "SELECT m.id FROM message m JOIN session s ON s.id=m.session_id WHERE s.agent_id=? AND m.img_path<>''",
+        arrayOf(agentId),
+    )
+
+    fun allImageIds(): List<Long> = imageIds("SELECT id FROM message WHERE img_path<>''", null)
+
+    private fun imageIds(sql: String, args: Array<String>?): List<Long> = readableDatabase.rawQuery(sql, args).use { c ->
+        buildList { while (c.moveToNext()) add(c.getLong(0)) }
+    }
+
     /** 当前 agent 的消息条数与内容总字节数（设置页展示用）。 */
     fun stats(agentId: String): Pair<Int, Long> = readableDatabase.rawQuery(
-        "SELECT COUNT(*), IFNULL(SUM(LENGTH(CAST(m.content AS BLOB))),0) FROM message m " +
+        "SELECT COUNT(*), IFNULL(SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes),0) FROM message m " +
             "JOIN session s ON s.id=m.session_id WHERE s.agent_id=?",
         arrayOf(agentId),
     ).use { c -> if (c.moveToNext()) c.getInt(0) to c.getLong(1) else 0 to 0L }
 
     /** 本地全部会话消息占用的字节数（设置页「会话缓存」卡展示用）。 */
     fun allBytes(): Long = readableDatabase.rawQuery(
-        "SELECT IFNULL(SUM(LENGTH(CAST(content AS BLOB))),0) FROM message", null,
+        "SELECT IFNULL(SUM(LENGTH(CAST(content AS BLOB)) + img_bytes),0) FROM message", null,
     ).use { c -> if (c.moveToNext()) c.getLong(0) else 0L }
 
     /** 清空某 agent 的全部历史消息（消息 + 它的会话）。 */
@@ -337,10 +454,15 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
         }
     }
 
+    private fun msgRow(c: android.database.Cursor) = Msg(
+        c.getLong(0), c.getString(1), c.getString(2), c.getLong(3),
+        imgPath = c.getString(4), faceTask = c.getString(5), faceResult = c.getString(6),
+    )
+
     fun messages(sessionId: String): List<Msg> = readableDatabase.rawQuery(
-        "SELECT id,role,content,ts FROM message WHERE session_id=? ORDER BY id",
+        "SELECT id,role,content,ts,img_path,face_task,face_result FROM message WHERE session_id=? ORDER BY id",
         arrayOf(sessionId),
-    ).use { c -> buildList { while (c.moveToNext()) add(Msg(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))) } }
+    ).use { c -> buildList { while (c.moveToNext()) add(msgRow(c)) } }
 
     /** 插入一条步骤事件，返回自增 id。 */
     fun addStep(
@@ -389,13 +511,176 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 4) {
      */
     fun messagesBefore(sessionId: String, before: Long, limit: Int): Pair<List<Msg>, Boolean> {
         val rows = readableDatabase.rawQuery(
-            "SELECT id,role,content,ts FROM message WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?",
+            "SELECT id,role,content,ts,img_path,face_task,face_result FROM message WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?",
             arrayOf(sessionId, before.toString(), limit.toString()),
-        ).use { c -> buildList { while (c.moveToNext()) add(Msg(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3))) } }
+        ).use { c -> buildList { while (c.moveToNext()) add(msgRow(c)) } }
         val hasMore = readableDatabase.rawQuery(
             "SELECT 1 FROM message WHERE session_id=? AND id<? LIMIT 1",
             arrayOf(sessionId, (rows.firstOrNull()?.id ?: before).toString()),
         ).use { c -> c.moveToNext() }
         return rows.reversed() to hasMore
     }
+
+    // ---------------------------------------------------------------- 人脸库（本地缓存，电脑端为真源）
+
+    /** 本地库人数（按 person_id 去重，不含墓碑）。 */
+    fun faceCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM face_person WHERE deleted=0", null,
+    ).use { c -> if (c.moveToNext()) c.getInt(0) else 0 }
+
+    /** 用 embedding 在本地库里查人：返回最像的姓名（cos ≥ threshold），否则 null。 */
+    fun faceMatch(v: FloatArray, threshold: Float = FACE_MATCH_T): String? {
+        val rows = readableDatabase.rawQuery(
+            "SELECT p.name, t.embedding FROM face_template t JOIN face_person p ON p.person_id=t.person_id " +
+                "WHERE p.deleted=0 AND t.model_version LIKE ?",
+            arrayOf("$FACE_MODEL_PREFIX%"),
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getBlob(1)) } }
+        var bestName: String? = null
+        var best = -2f
+        for ((name, blob) in rows) {
+            val e = floats(blob)
+            if (e.size != v.size) continue
+            var s = 0f
+            for (i in v.indices) s += v[i] * e[i]
+            if (s > best) { best = s; bestName = name }
+        }
+        return if (best >= threshold) bestName else null
+    }
+
+    /**
+     * 手机端「人脸入库」：同名的人加模板，没有就新建。
+     * 返回 "created" / "added" / "duplicate"（cos≥0.80，几乎同一张，不写库）。
+     */
+    fun faceEnroll(name: String, note: String, v: FloatArray, modelVersion: String = FACE_MODEL_PREFIX): String {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val now = isoNow()
+            val pid = db.rawQuery(
+                "SELECT person_id FROM face_person WHERE name=? AND deleted=0 ORDER BY revision DESC LIMIT 1",
+                arrayOf(name),
+            ).use { c -> if (c.moveToNext()) c.getString(0) else null }
+            val existing = if (pid != null) db.rawQuery(
+                "SELECT embedding FROM face_template WHERE person_id=?", arrayOf(pid),
+            ).use { c -> buildList { while (c.moveToNext()) add(c.getBlob(0)) } } else emptyList()
+            if (existing.any { cos(v, floats(it)) >= FACE_DUP_T }) {
+                db.setTransactionSuccessful()
+                return "duplicate"
+            }
+            val target: String
+            val action: String
+            if (pid != null) {
+                target = pid
+                action = "added"
+                if (note.isNotBlank()) db.execSQL(
+                    "UPDATE face_person SET note=? WHERE person_id=?", arrayOf<Any>(note, pid))
+                db.execSQL(
+                    "UPDATE face_person SET dirty=1, updated_at=? WHERE person_id=?", arrayOf<Any>(now, pid))
+            } else {
+                target = randomHex(8)
+                action = "created"
+                db.execSQL(
+                    "INSERT INTO face_person(person_id,name,note,revision,updated_at,deleted,dirty) " +
+                        "VALUES(?,?,?,?,?,0,1)",
+                    arrayOf<Any>(target, name, note, 0, now),
+                )
+            }
+            db.execSQL(
+                "INSERT INTO face_template(person_id,model_version,embedding,created_at,dirty) VALUES(?,?,?,?,1)",
+                arrayOf<Any>(target, modelVersion, f32(v), System.currentTimeMillis()),
+            )
+            // 最多 10 个模板：超了删最旧的
+            val ids = db.rawQuery(
+                "SELECT id FROM face_template WHERE person_id=? ORDER BY id DESC", arrayOf(target),
+            ).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+            for (old in ids.drop(FACE_MAX_TEMPLATES)) {
+                db.execSQL("DELETE FROM face_template WHERE id=?", arrayOf<Any>(old))
+            }
+            db.setTransactionSuccessful()
+            return action
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 待同步给电脑的人（dirty=1 的 person，带它所有模板向量）。 */
+    fun faceDirty(): List<FaceDirtyPerson> {
+        val db = readableDatabase
+        val persons = db.rawQuery(
+            "SELECT person_id,name,note FROM face_person WHERE dirty=1 AND deleted=0", null,
+        ).use { c -> buildList { while (c.moveToNext()) add(Triple(c.getString(0), c.getString(1), c.getString(2))) } }
+        return persons.mapNotNull { (pid, name, note) ->
+            val tpls = db.rawQuery(
+                "SELECT embedding FROM face_template WHERE person_id=? AND model_version LIKE ? ORDER BY id",
+                arrayOf(pid, "$FACE_MODEL_PREFIX%"),
+            ).use { c -> buildList { while (c.moveToNext()) add(floats(c.getBlob(0))) } }
+            if (tpls.isEmpty()) null else FaceDirtyPerson(pid, name, note, tpls)
+        }
+    }
+
+    /** 应用电脑端同步结果：先按 merged 改名/删本地旧人，再按 revision 覆盖或删墓碑；全部清 dirty。 */
+    fun faceApplySync(persons: List<FaceSyncPerson>, merged: Map<String, String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((oldId, newId) in merged) {
+                if (oldId == newId) continue
+                db.execSQL("DELETE FROM face_template WHERE person_id=?", arrayOf<Any>(oldId))
+                db.execSQL("DELETE FROM face_person WHERE person_id=?", arrayOf<Any>(oldId))
+            }
+            for (p in persons) {
+                db.execSQL("DELETE FROM face_template WHERE person_id=?", arrayOf<Any>(p.personId))
+                if (p.deleted) {
+                    db.execSQL("DELETE FROM face_person WHERE person_id=?", arrayOf<Any>(p.personId))
+                    continue
+                }
+                db.execSQL(
+                    "INSERT OR REPLACE INTO face_person(person_id,name,note,revision,updated_at,deleted,dirty) " +
+                        "VALUES(?,?,?,?,?,0,0)",
+                    arrayOf<Any>(p.personId, p.name, p.note, p.revision, p.updatedAt),
+                )
+                val now = System.currentTimeMillis()
+                for (v in p.templates) {
+                    db.execSQL(
+                        "INSERT INTO face_template(person_id,model_version,embedding,created_at,dirty) " +
+                            "VALUES(?,?,?,?,0)",
+                        arrayOf<Any>(p.personId, FACE_MODEL_PREFIX, f32(v), now),
+                    )
+                }
+            }
+            db.execSQL("UPDATE face_person SET dirty=0")
+            db.execSQL("UPDATE face_template SET dirty=0")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun floats(b: ByteArray): FloatArray {
+        val out = FloatArray(b.size / 4)
+        java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(out)
+        return out
+    }
+
+    private fun f32(v: FloatArray): ByteArray {
+        val bb = java.nio.ByteBuffer.allocate(v.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bb.asFloatBuffer().put(v)
+        return bb.array()
+    }
+
+    private fun cos(a: FloatArray, b: FloatArray): Float {
+        if (a.size != b.size) return -1f
+        var s = 0f
+        for (i in a.indices) s += a[i] * b[i]
+        return s
+    }
+
+    private fun randomHex(n: Int): String {
+        val b = ByteArray(n)
+        java.security.SecureRandom().nextBytes(b)
+        return b.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun isoNow(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.US).format(java.util.Date())
 }

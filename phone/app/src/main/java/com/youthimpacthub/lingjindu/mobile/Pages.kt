@@ -3,6 +3,7 @@ package com.youthimpacthub.lingjindu.mobile
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -52,9 +54,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +119,10 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
     // 只渲染最近 window 条；换会话时重置
     var window by remember(state.sessionId) { mutableIntStateOf(PAGE) }
     val listState = rememberLazyListState()
+    /** 点图片放大查看的图片路径（null = 没打开） */
+    var zoomPath by remember { mutableStateOf<String?>(null) }
+    /** 正在为哪条图片消息录入人脸（null = 没开弹窗） */
+    var enrollMsg by remember { mutableStateOf<Msg?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         // 模型下载进度（首次启动下载中；下完就消失）
@@ -197,7 +206,7 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                                         TimeStamp(fmtMsg(row.msg.ts),
                                             center = state.timeMode == TimeMode.PerBatch)
                                     }
-                                    MessageBubble(row.msg)
+                                    MessageBubble(row.msg, state, onEnroll = { enrollMsg = it }) { zoomPath = it }
                                 }
                                 is ChatRow.StepRow -> StepLine(row.step, state.liveStepId,
                                     state.liveStepSince, state.lang)
@@ -229,6 +238,36 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                         .padding(end = 2.u()),
                 )
             }
+        }
+        // 点图片放大查看（全屏对话框，点任意处关闭）
+        zoomPath?.let { path ->
+            Dialog(onDismissRequest = { zoomPath = null }) {
+                val bmp = remember(path) { android.graphics.BitmapFactory.decodeFile(path) }
+                Box(
+                    Modifier.fillMaxWidth().clickable { zoomPath = null },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = t("face.image", state.lang),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.u())),
+                        )
+                    }
+                }
+            }
+        }
+        // 人脸入库弹窗：人名（单行）+ 备注（多行，默认 5 行高，最多 10 行）
+        enrollMsg?.let { m ->
+            EnrollFaceDialog(
+                lang = state.lang,
+                onDismiss = { enrollMsg = null },
+                onConfirm = { name, note ->
+                    enrollMsg = null
+                    state.enrollFaceFromMessage(m, name, note)
+                },
+            )
         }
     }
 }
@@ -332,8 +371,70 @@ private fun TimeStamp(text: String, center: Boolean) {
 }
 
 @Composable
-private fun MessageBubble(m: Msg) {
-    Bubble(m.content, mine = m.role == "user", error = m.role == "error")
+private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onZoom: (String) -> Unit) {
+    if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onZoom)
+    else Bubble(m.content, mine = m.role == "user", error = m.role == "error")
+}
+
+/**
+ * 图片消息气泡：最大 50vw、2px 内边距、图片圆角；点图片放大。
+ * 识别中：0.5 opacity 遮罩（浅色白 / 深色黑）+ 转圈 + 「识别中」；结束后图下显示结果：
+ * 命中本地库 → 姓名；未录入（face.unknown）→ 「人脸入库」按钮（点了弹人名/备注窗口）。
+ */
+@Composable
+private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onZoom: (String) -> Unit) {
+    val p = LocalPalette.current
+    val dark = LocalDark.current
+    val maxW = (LocalConfiguration.current.screenWidthDp * 0.5f).dp
+    val bmp = remember(m.imgPath) { android.graphics.BitmapFactory.decodeFile(m.imgPath) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.u()), horizontalAlignment = Alignment.End) {
+        Box(
+            Modifier.clip(RoundedCornerShape(16.u())).background(p.accent).padding(2.u()),
+        ) {
+            Box(Modifier.widthIn(max = maxW).clip(RoundedCornerShape(14.u()))) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = t("face.image", lang),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.widthIn(max = maxW - 4.u())
+                            .clip(RoundedCornerShape(14.u()))
+                            .clickable { onZoom(m.imgPath) },
+                    )
+                }
+                if (m.faceResult.isBlank()) {
+                    Box(
+                        Modifier.matchParentSize()
+                            .background((if (dark) Color.Black else Color.White).copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = p.accent, strokeWidth = 2.u(),
+                                modifier = Modifier.size(16.u()),
+                            )
+                            Spacer(Modifier.width(6.u()))
+                            Text(t("face.recognizing", lang), color = p.text, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+        if (m.faceResult.isNotBlank()) {
+            Spacer(Modifier.height(4.u()))
+            if (m.faceResult == "face.unknown") {
+                Text(
+                    t("face.enroll", lang),
+                    color = p.accent,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { onEnroll(m) }
+                        .padding(vertical = 4.u(), horizontal = 4.u()),
+                )
+            } else {
+                Text(tf(m.faceResult, lang), color = p.muted, fontSize = 12.sp)
+            }
+        }
+    }
 }
 
 /** 过程步骤行：不加框、稍暗、单行（思考中…… 3s / 调用工具：xxx） */
@@ -684,6 +785,20 @@ fun SettingsPage(state: AppState, scope: CoroutineScope) {
             .padding(start = 30.u(), end = 30.u(), top = 10.u(), bottom = 140.u()),
         verticalArrangement = Arrangement.spacedBy(12.u()),
     ) {
+        // 连接智能体方式（默认「自动」= 原来的内网优先、外网兜底）
+        SettingCard(t("set.netMode", state.lang)) {
+            Segmented(
+                options = listOf(
+                    NetMode.Auto to t("set.netAuto", state.lang),
+                    NetMode.Lan to t("set.netLan", state.lang),
+                    NetMode.Wan to t("set.netWan", state.lang),
+                ),
+                selected = state.netMode,
+            ) { state.setNetMode(it, scope) }
+            Spacer(Modifier.height(8.u()))
+            Text(t("set.netHint", state.lang), color = p.muted, fontSize = 11.sp)
+        }
+
         SettingCard(t("set.display", state.lang)) {
             Text(t("set.theme", state.lang), color = p.text, fontSize = 14.sp)
             Spacer(Modifier.height(8.u()))
@@ -746,6 +861,8 @@ fun SettingsPage(state: AppState, scope: CoroutineScope) {
         SettingCard(t("model.info", state.lang)) { ModelInfoSection(state, scope) }
 
         SettingCard(t("punct.title", state.lang)) { PunctSection(state, scope) }
+
+        SettingCard(t("face.title", state.lang)) { FaceSection(state, scope) }
 
         SettingCard(t("set.sessions", state.lang)) {
             Text(
@@ -905,6 +1022,70 @@ fun ConfirmDialogBox(
                 }
             }
         }
+    }
+}
+
+/**
+ * 人脸入库弹窗：人名（单行）+ 备注（多行输入框，默认 5 行高、最多 10 行，选填，可留空）。
+ * 按钮「放弃」「确认」；人名为空时确认无效。
+ */
+@Composable
+private fun EnrollFaceDialog(
+    lang: Lang,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, note: String) -> Unit,
+) {
+    val p = LocalPalette.current
+    var name by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface)
+                .padding(20.u()),
+        ) {
+            Text(t("face.enroll.title", lang), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(14.u()))
+            Text(t("face.enroll.name", lang), color = p.muted, fontSize = 11.sp)
+            Spacer(Modifier.height(4.u()))
+            BasicTextFieldCompat(name, p) { name = it }
+            Spacer(Modifier.height(10.u()))
+            Text(t("face.enroll.note", lang), color = p.muted, fontSize = 11.sp)
+            Spacer(Modifier.height(4.u()))
+            BasicTextFieldMulti(note, p, Modifier.fillMaxWidth().height(110.u())) { note = it }
+            Spacer(Modifier.height(16.u()))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.u()), modifier = Modifier.fillMaxWidth()) {
+                DialogBtn(t("face.enroll.discard", lang), p.control, p.text, Modifier.weight(1f)) { onDismiss() }
+                DialogBtn(
+                    t("face.enroll.ok", lang),
+                    if (name.isBlank()) p.muted else p.accent,
+                    p.onAccent,
+                    Modifier.weight(1f),
+                ) {
+                    if (name.isNotBlank()) onConfirm(name.trim(), note.trim())
+                }
+            }
+        }
+    }
+}
+
+/** 多行输入框（备注用）：默认高度由调用方给（≈5 行），最多 10 行。 */
+@Composable
+private fun BasicTextFieldMulti(value: String, p: Palette, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier.clip(RoundedCornerShape(8.u())).background(p.control)
+            .then(if (focused) Modifier.border(1.u(), p.accent, RoundedCornerShape(8.u())) else Modifier)
+            .padding(horizontal = 12.u(), vertical = 10.u()),
+    ) {
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            textStyle = androidx.compose.ui.text.TextStyle(color = p.text, fontSize = 14.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(p.accent),
+            singleLine = false,
+            maxLines = 10,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+        )
     }
 }
 
@@ -1079,6 +1260,156 @@ private fun PunctSection(state: AppState, scope: CoroutineScope) {
                 )
             }
         }
+    }
+}
+
+/**
+ * 人脸识别模型（GhostFaceNets）：只做「下载 / 删除」，不做启用禁用。
+ * 卡片里显示已下载/未下载、进度条与下载/删除按钮。
+ */
+@Composable
+private fun FaceSection(state: AppState, scope: CoroutineScope) {
+    val p = LocalPalette.current
+    Column {
+        Text(t("face.desc", state.lang), color = p.muted, fontSize = 12.sp)
+        Spacer(Modifier.height(10.u()))
+        when {
+            state.faceDownloading -> {
+                val pct = if (state.faceTotal > 0)
+                    (state.faceDownloaded * 100 / state.faceTotal).toInt().coerceIn(0, 100) else 0
+                Text(
+                    t("face.downloading", state.lang) + (if (state.faceTotal > 0) "  $pct%" else ""),
+                    color = p.muted, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.u()))
+                ModelProgressTrack(state.faceDownloaded, state.faceTotal)
+                if (state.faceDownloaded > 0 && state.faceTotal > 0) {
+                    Spacer(Modifier.height(4.u()))
+                    Text(
+                        fmtSize(state.faceDownloaded) + " / " + fmtSize(state.faceTotal),
+                        color = p.muted, fontSize = 10.sp,
+                    )
+                }
+                Spacer(Modifier.height(6.u()))
+                Text(
+                    t("common.cancel", state.lang),
+                    color = p.accent,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { state.cancelFaceModel() }.padding(vertical = 4.u()),
+                )
+            }
+            state.faceReady -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        t("face.statusReady", state.lang),
+                        color = p.accent2, fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        t("face.delete", state.lang),
+                        color = p.accentText,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable {
+                            state.deleteFaceModel()
+                            state.toast = t("face.deleted", state.lang)
+                        }.padding(vertical = 4.u()),
+                    )
+                }
+            }
+            state.faceError.isNotBlank() -> {
+                Text(
+                    t("face.failed", state.lang) + " " + tf(state.faceError, state.lang),
+                    color = p.accentText, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(4.u()))
+                Text(
+                    t("model.retry", state.lang),
+                    color = p.accent,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { state.ensureFaceModel(scope) }.padding(vertical = 4.u()),
+                )
+            }
+            else -> {
+                Text(t("face.statusPending", state.lang), color = p.muted, fontSize = 12.sp)
+                Spacer(Modifier.height(8.u()))
+                Text(
+                    t("face.download", state.lang),
+                    color = p.accent,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { state.ensureFaceModel(scope) }.padding(vertical = 4.u()),
+                )
+            }
+        }
+        Spacer(Modifier.height(16.u()))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    String.format(
+                        Locale.getDefault(), t("face.syncAt", state.lang),
+                        if (state.faceSyncAt > 0) fmtFull(state.faceSyncAt) else t("face.syncNever", state.lang),
+                    ),
+                    color = p.muted, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(2.u()))
+                Text(
+                    String.format(Locale.getDefault(), t("face.syncCount", state.lang), state.faceCount.toString()),
+                    color = p.muted, fontSize = 12.sp,
+                )
+            }
+            if (state.faceSyncing) {
+                // 进度条只做不确定进度（同步协议是整包 POST）：转圈 + 文案，按钮 disable
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = p.accent, strokeWidth = 2.u(), modifier = Modifier.size(14.u()))
+                    Spacer(Modifier.width(6.u()))
+                    Text(t("face.syncing", state.lang), color = p.muted, fontSize = 12.sp)
+                }
+            } else {
+                Text(
+                    t("face.sync", state.lang),
+                    color = p.accent,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { state.syncFaces(scope) }.padding(vertical = 4.u()),
+                )
+            }
+        }
+        Spacer(Modifier.height(10.u()))
+        Text(t("face.source", state.lang), color = p.muted, fontSize = 11.sp)
+    }
+}
+
+/** 对话框里的小按钮（横幅式，weight 可传）。 */
+@Composable
+internal fun DialogBtn(
+    text: String,
+    bg: Color,
+    fg: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier.height(40.u()).clip(RoundedCornerShape(8.u())).background(bg).clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = fg, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.u()))
+    }
+}
+
+/** 图片来源选项行（识别菜单用）：不可用时置灰、不响应点击。 */
+@Composable
+internal fun FaceMenuRow(text: String, enabled: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Box(
+        Modifier.fillMaxWidth().padding(vertical = 4.u()).height(44.u())
+            .clip(RoundedCornerShape(10.u())).background(p.control)
+            .then(if (enabled) Modifier.clickable { onClick() } else Modifier),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text,
+            color = if (enabled) p.text else p.muted.copy(alpha = 0.5f),
+            fontSize = 14.sp,
+            modifier = Modifier.padding(horizontal = 14.u()),
+        )
     }
 }
 

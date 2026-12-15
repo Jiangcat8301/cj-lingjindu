@@ -25,7 +25,7 @@ object Prefs {
     /**
      * App 在前台时是否保持眼镜长亮。
      *
-     * **默认关**：跟着系统息屏时间走（不 override）。开了才加 FLAG_KEEP_SCREEN_ON。
+     * **默认关**：跟着系统息屏时间走（不 override；chat 页仍强制常亮）。开了才加 FLAG_KEEP_SCREEN_ON。
      */
     fun keepScreenOn(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_KEEP_SCREEN_ON, false)

@@ -7,9 +7,85 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **v0.1.4** (both apps use `versionName` `0.1.4` and `versionCode` 6). The latest published release is v0.1.3.
+The current version is **v0.2.0** (both apps `versionName` `0.2.0` / `versionCode` 8). The latest published release is v0.1.4.
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [v0.2.0] — 2026-12-16
+
+Both apps unify on `versionName` `0.2.0` with `versionCode` 8 each (glasses 7 → 8; the phone was already at 8).
+
+### Added — Phone app
+
+- **Photo face recognition**: the bottom nav now has five slots (agents / placeholder / centre mic / recognize / settings; the four icons are the design SVGs wired into `Icons.kt`). Tapping "Recognize" —
+  if the face model is missing it offers to download it (`ghostface_fp32.onnx`, 16.2MB, ModelScope first / GitHub fallback, cancellable and deletable);
+  once downloaded it offers three sources: glasses photo (only when the glasses are connected) / phone camera / gallery.
+  - On-device pipeline: ML Kit face detection (bundled, largest face + 5 landmarks) → 5-point Umeyama alignment to 112×112 → ONNX Runtime `ghostface_fp32.onnx` (512-d, L2-normalised).
+  - The image becomes a user bubble in chat (max 50vw, 2px padding, rounded, tap to zoom); while recognising it carries a 0.5-opacity scrim + 「识别中」; the result appears below the image when done.
+  - SQLite v5: `message` gains `img_path / img_bytes / face_task / face_result` (images live in `filesDir/face_img/`, their bytes count toward disk usage and every cleanup path); Settings gains a "face recognition model" card (downloaded/pending + progress/cancel/delete).
+- **On-phone face library (SQLite v6)**: new tables `face_person` / `face_template` (with dirty flag and revision; the computer stays the source of truth).
+  Recognition takes the max cosine over all templates (threshold 0.25, one notch looser than the PC's 0.275 to absorb the ML Kit vs SCRFD alignment gap) → shows the name below the image;
+  an unknown face (`face.unknown`) no longer shows "not enrolled" text — instead an "人脸入库 / Enroll face" action appears below the image → dialog with Name (single line) + Note (multi-line, ~5 rows high by default, max 10 lines, optional) → Discard / Confirm → stored locally (same name appends a template, cos ≥ 0.80 counts as duplicate and is rejected, max 10 templates per person), and the result switches to the name.
+- **Sync section in the "face recognition model" Settings card**: shows "last sync" (only written after a successful sync; "never synced" otherwise), "people in local library" (distinct `person_id`), and a "sync face library" button;
+  while syncing the button is disabled with a spinner + 「正在同步…」, running in the background without blocking the UI. Flow: on the same Wi-Fi, probe the LAN `/health` first (otherwise prompt to join the same Wi-Fi);
+  if reachable, send the fixed message 「开始人脸库同步」 to the active agent → parse its reply `{"sync":{"ready":true,"host":…,"port":…}}` → POST `http://host:port/sync` with `API_SERVER_KEY` Bearer (uploads local dirty + pulls the delta since `since`) → applied to the local DB.
+- **Agent connection mode (first Settings card)**: segmented 自动 / 仅局域网 / 仅外网 plus a hint line. "Auto" = the existing behaviour (probe LAN, prefer LAN, fall back to WAN);
+  "LAN only" / "WAN only" tries only that address (falls back to "Auto" when the agent has just one address). Stored in DataStore; switching clears the route-probe cache.
+
+### Added — Glasses app
+
+- **Silent photo sent to the phone**: new frames `T_TAKE_PHOTO = 18` (phone → glasses, with requestId) and `T_PHOTO = 19` (glasses → phone, JPEG bytes).
+  The glasses app now uses CameraX (custom `CameraSelector`, since the glasses camera does not report `LENS_FACING`) plus a resident `foregroundServiceType="camera"` foreground service (`CaptureService` / `SilentPhoto`) so it can shoot with the screen off / in background; `AndroidManifest` gains the `CAMERA` permission (grant or `pm grant` on first use).
+- **Thumbnails in chat**: new frame `T_IMAGE = 20` (phone → glasses, `{id, ts, img}` base64 grayscale thumbnail); `T_HISTORY` rows gain a 5th field `img`;
+  the glasses app draws it as brightness → green alpha over `0xFF8CFFB0` (`filesDir/chat_img/`; SharedPreferences keep only file names).
+- **Five-page state machine and interaction revamp**: `home / chat / settings / tools / face`. **A tap on home now opens chat** (recording moved to a tap on chat),
+  **swipe-back on home opens the new tools page** (previously it opened chat); swipe-forward still opens settings; the home footer hints were updated to match.
+- **tools page**: a vertical list of `icon + name`; **the selected item is pinned to the centre of the safe area** and items further away scale down and dim (pseudo-3D; no inverted highlight: bright green when selected, dim green otherwise);
+  swipe-forward moves the selection up, swipe-back down, tap enters, **double-tap returns home**. The first tool is 「人脸识别或录入」 (face recognition / enrolment) with the same SVG icon as the phone app (new `Icons.kt` on the glasses side).
+- **face (face-recognition capture) page**: a static focus frame (four corner brackets) in the centre plus two hint lines at the bottom (`单击拍照识别` / `双击返回`); **no camera preview** (the lens is transparent).
+  Tap → `SilentPhoto` takes one shot (longest side 1280 / JPEG q80, no cropping) → `T_PHOTO` to the phone → **the app then switches to chat automatically**; if the phone is not connected it stays on the page with `需连接手机`; **double-tap returns to tools**.
+- **Face recognition result echoed on the glasses**: new frame `T_FACE = 21` (phone → glasses, `{id, result}`); `T_HISTORY` rows gain a 6th field `face`.
+  In chat a single result line appears under the thumbnail: a matched name (bright green), `face.unknown` → small text `可在手机端录入`, `未检测到人脸`, `识别失败`;
+  **home "last conversation"** shows `人脸识别结果：XXX` (name / 未录入 / 未检测到人脸 / 识别失败 / 识别中…) whenever the newest message is an image message.
+  The phone pushes the result over `T_FACE` when recognition finishes (and after a phone-side enrolment renames the face), and history reloads carry the result too.
+
+### Fixed — Glasses app
+
+- **Photos came out rotated 90° clockwise** (both the glasses thumbnail and the phone-side image): `SilentPhoto.compress` re-encoded via `BitmapFactory.decodeFile`,
+  which ignores the rotation CameraX stores in the temp file's EXIF → it now reads `ExifInterface` `TAG_ORIENTATION` and rotates the pixels upright before scaling/compressing.
+- **Result line pushed out of the viewport**: after `onImage` / `onFace` made the last message taller the LazyColumn did not scroll back to the end → it now re-scrolls to the bottom when already at the bottom.
+
+### Added — Hermes skill (`hermes/skills/lingjindu/`)
+
+- **PC-side face library (source of truth)**: new `scripts/face.py` (`check` / `init` / `enroll` / `list`) — SCRFD det_500m → 5-point alignment 112×112 → GhostFaceNets fp32,
+  SQLite `face.db` (`person` / `template` / `meta`, `library_revision`). Data lives in `cj-lingjindu/` under the executing agent's workspace
+  (`--root` > env `CJ_LINGJINDU_DIR` > `<cwd>/cj-lingjindu`; several local profiles may share one copy). `init` idempotently builds the venv / downloads the models (sha256 checked) / creates the DB;
+  `enroll` supports `--note`, `--pick N` (pick the N-th face left-to-right by box x on group photos), `--force`; same-person cos ≥ 0.80 is rejected as duplicate, matching someone else ≥ 0.275 reports `conflict_with_existing`; max 10 templates per person (oldest dropped).
+- **On-demand sync server**: new `scripts/sync_server.py` (stdlib only, no venv python needed): `--detach` launches a temporary HTTP server detached from the session (`DETACHED_PROCESS`, OS-assigned port,
+  exits after 30 s idle / 120 s max, and right after one successful `POST /sync`); `POST /sync` authenticates with `API_SERVER_KEY` (Bearer) read from the local hermes `.env`,
+  merges uploaded dirty entries and returns the delta since `since` (including tombstones `deleted=1` and a `merged` id map); on the 「开始人脸库同步」 message the agent replies with the exact `{"sync":{...}}` JSON line the script printed.
+- SKILL.md: description / When to Use extended to face enrolment and sync; new "face library sync" section (command, reply format, protocol, merge rules, pitfalls).
+
+### Fixed — Phone app
+
+- **ONNX Runtime vs sherpa-onnx `libonnxruntime.so` clash** (device `dlopen: cannot locate symbol "OrtGetApiBase"` → `face.error|model`):
+  the Maven `onnxruntime-android:1.20.0` AAR's `.so` was renamed to `libortface.so` and repackaged as a local AAR (`phone/app/libs/ortface/`) so both runtimes coexist under distinct sonames (APK +17.5MB).
+
+## [v0.1.5] — 2026-12-15
+
+Both apps bump `versionName` by 0.0.1 from `0.1.4` to `0.1.5` and `versionCode` by 1 (6 → 7).
+
+### Added — Glasses app
+
+- **Date/time on the right of the home title**: two right-aligned lines beside the title — the date
+  `yyyy.mm.dd (weekday)` (10sp, dim green) on top and the time `HH:mm` (24-hour, 16sp, bright green)
+  below, refreshed every second; the two lines together match the height of the 「灵津渡」 title
+  (matches the HTML emulator `glasses/ui-emulator`).
+
+### Changed — Glasses app
+
+- **Safe areas are now 30px top (20dp) / 80px bottom (53dp)** across home / chat / settings
+  (previously 50px / 100px).
 
 ## [v0.1.4] — 2026-12-15
 
@@ -327,6 +403,7 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
+[v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5
 [v0.1.4]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4
 [v0.1.3]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3
 [v0.1.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0

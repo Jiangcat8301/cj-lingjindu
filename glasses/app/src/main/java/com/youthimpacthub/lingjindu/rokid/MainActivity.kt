@@ -16,21 +16,26 @@ import androidx.compose.runtime.setValue
  * 眼镜端入口。
  *
  * 交互（4 个手势）：
- *  - home 单击：开始录音（未连手机 / 没有激活 agent → 只提示不录）
- *  - 录音中单击：停录并发送给手机
- *  - home 双击：退出 App；chat 双击：回 home
- *  - home 前滑：进 settings；后滑：打开 chat（看对话）
+ *  - home 单击：进入 chat 页；home 前滑：进 settings；后滑：进 tools 页；双击：退出 App
+ *  - chat 单击：开始录音（未连手机 / 没有激活 agent → 只提示不录）；录音中单击：停录并发送
+ *  - chat 双击：已上滚 → 回到底部；在底部 → 回 home
+ *  - tools：前滑 = 选项向上，后滑 = 选项向下，单击 = 进入选中工具，双击 = 回 home
+ *  - face（拍照识别）：单击 = 拍照并发给手机（拍完自动进 chat 页），双击 = 回 tools
  *  - settings：前滑 = 选项向上，后滑 = 选项向下，单击 = 确认，双击 = 返回上层
  *  - chat 前滑：往更早翻（到头再要一页）／后滑：往更新翻
  */
 class MainActivity : ComponentActivity() {
 
     private var linkState by mutableStateOf(Link.State())
-    private var page by mutableStateOf("home")          // home | chat | settings
+    private var page by mutableStateOf("home")          // home | chat | settings | tools | face
     /** settings 的子页："" = 主列表；"agent" / "autoStop" / "keepOn" / "unpair" / "sessions" / "pair" */
     private var settingsSub by mutableStateOf("")           // "" | "agent" | "autoStop" | "keepOn" | "unpair" | "sessions" | "pair"
     /** settings 当前选中项下标 */
     private var settingsSel by mutableStateOf(0)
+    /** tools 当前选中项下标 */
+    private var toolsSel by mutableStateOf(0)
+    /** 拍照中（防连点重复触发） */
+    private var capturing = false
     /**
      * 已配对手机 = 本地有 token **且** 这份 token 已被手机确认过（握过手）。
      *
@@ -87,9 +92,18 @@ class MainActivity : ComponentActivity() {
         applyKeepScreenOn()          // 默认关 = 系统到点正常息屏（见设置页「保持长亮」）
 
         // 已授权的不要再 request，否则 Rokid 的 AiGrantPermissionsActivity 会顶在最前面挡住 App
-        val need = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
-            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val need = listOf(
+            Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.CAMERA,
+        ).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+
+        // App 在前台时拉起常驻 camera 类型前台服务：之后手机让眼镜静默拍照（屏幕熄灭也在后台）才能 open 相机
+        try {
+            startForegroundService(android.content.Intent(this, CaptureService::class.java))
+        } catch (t: Throwable) {
+            android.util.Log.w("CaptureService", "start", t)
+        }
 
         lines = History.load(this)          // 上次的对话，home 的「问」靠它
         autoStop = Prefs.autoStop(this)
@@ -132,7 +146,10 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onHistory = { items, more, ctx ->
-                val fresh = items.map { ChatMsg(it.id, it.text, it.mine, it.ts) }
+                val fresh = items.map { h ->
+                    val img = if (h.img.isNotBlank()) History.saveImage(this, h.id, h.img) else ""
+                    ChatMsg(h.id, h.text, h.mine, h.ts, img, h.face)
+                }
                 ctxTokens = ctx
                 if (historyReplace) {
                     // 首次向手机要最新一页 → 直接作为窗口（本地缓存是兜底，手机才是真源）
@@ -167,6 +184,32 @@ class MainActivity : ComponentActivity() {
                     "tool" -> progressPhase = "tool"
                     "replying" -> progressPhase = "replying"
                     else -> { progressPhase = ""; progressSince = 0L }
+                }
+            },
+            onTakePhoto = { reqId -> capturePhoto(reqId) },
+            onImage = { id, ts, img ->
+                val name = History.saveImage(this, id, img)
+                if (name.isNotBlank() && id > 0) {
+                    val idx = lines.indexOfFirst { it.id == id }
+                    if (idx >= 0) {
+                        lines = lines.toMutableList().also { it[idx] = it[idx].copy(img = name) }
+                    } else {
+                        lines = lines + ChatMsg(id, "[图片]", true, ts, name)
+                    }
+                    History.save(this, lines)
+                    notice = ""
+                    page = "chat"
+                    // 缩略图让最后一条变高：已在底部就重新顶到底，否则新内容被挤出视口
+                    if (chatAtBottom) scrollToBottomCmd++
+                }
+            },
+            onFace = { id, result ->
+                val idx = lines.indexOfFirst { it.id == id }
+                if (idx >= 0) {
+                    lines = lines.toMutableList().also { it[idx] = it[idx].copy(face = result) }
+                    History.save(this, lines)
+                    // 结果行让最后一条变高 → 同上，已停在底部就再顶一次
+                    if (chatAtBottom) scrollToBottomCmd++
                 }
             },
         )
@@ -239,10 +282,17 @@ class MainActivity : ComponentActivity() {
                         btDevices = btDevices,
                     ),
                 )
+                "tools" -> ToolsScreen(toolsSel)
+                "face" -> FaceCaptureScreen(notice = notice)
                 else -> {
-                    // 「最后对话」取真实历史：问 = 我最后说的，答 = agent 最后说的
+                    // 「最后对话」取真实历史：最后一条是带图消息就显示人脸识别结果，否则问=我最后说的 / 答=agent 最后说的
+                    val lastImg = lines.lastOrNull()?.takeIf { it.img.isNotBlank() }
                     val lastMine = lines.lastOrNull { it.mine }?.text ?: ""
-                    val lastAgent = lines.lastOrNull { !it.mine }?.text ?: "还没有对话"
+                    val lastAgent = if (lastImg != null) {
+                        "人脸识别结果：" + faceResultLine(lastImg.face)
+                    } else {
+                        lines.lastOrNull { !it.mine }?.text ?: "还没有对话"
+                    }
                     HomeScreen(
                         HomeUiState(
                             phoneConnected = linkState.connected,
@@ -268,7 +318,22 @@ class MainActivity : ComponentActivity() {
         ctxTokens = 0
         progressPhase = ""
         progressSince = 0L
+        History.clearImages(this)
         History.save(this, lines)
+    }
+
+    /** 手机让眼镜静默拍照：CameraX 后台拍 → 压缩 → T_PHOTO 回传；失败回空帧。
+     *  相机权限受 Android 12 后台限制，靠 CaptureService（常驻 camera 类型前台服务）兜住。 */
+    private fun capturePhoto(reqId: Int) {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            runOnUiThread { notice = "请先授权眼镜相机权限" }
+            if (::link.isInitialized) link.sendPhoto(ByteArray(0), reqId)
+            return
+        }
+        SilentPhoto.capture(this) { bytes ->
+            if (::link.isInitialized) link.sendPhoto(bytes ?: ByteArray(0), reqId)
+            if (bytes == null) runOnUiThread { notice = "拍照失败" }
+        }
     }
 
     /** 往更早翻一页：向手机要"我手上最早那条之前"的 20 条。 */
@@ -282,6 +347,13 @@ class MainActivity : ComponentActivity() {
     private fun onTap() {
         when (page) {
             "settings" -> settingsTap()
+            "tools" -> toolsTap()
+            "face" -> faceCapture()
+            "home" -> {
+                // home 单击不再录音 → 进 chat 页（录音入口在 chat 页单击）
+                notice = ""
+                page = "chat"
+            }
             else -> {
                 if (recorder.recording) {          // 录音中单击 = 停录并发送
                     recorder.stop()
@@ -294,6 +366,40 @@ class MainActivity : ComponentActivity() {
                 notice = "正在听…"
                 entryPage = page
                 recorder.start()
+            }
+        }
+    }
+
+    /** tools 页单击 = 进入选中的工具。 */
+    private fun toolsTap() {
+        when (toolsSel) {
+            0 -> { page = "face"; notice = "" }
+        }
+    }
+
+    /**
+     * 人脸识别拍照页单击：拍一张 → 发手机识别 → 自动进 chat 页等结果。
+     * 相机沿用手机端"静默拍照"那条链路（SilentPhoto：无预览、1280/q80、靠 CaptureService 兜权限）。
+     */
+    private fun faceCapture() {
+        if (capturing) return
+        if (!linkState.connected) { notice = "需连接手机"; return }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            notice = "请先授权眼镜相机权限"
+            return
+        }
+        capturing = true
+        notice = "拍照中…"
+        SilentPhoto.capture(this) { bytes ->
+            capturing = false
+            when {
+                bytes == null -> notice = "拍照失败"
+                !linkState.connected -> notice = "需连接手机"
+                else -> {
+                    link.sendPhoto(bytes, 0)
+                    notice = "已发送，等待识别…"
+                    page = "chat"
+                }
             }
         }
     }
@@ -445,6 +551,10 @@ class MainActivity : ComponentActivity() {
             "chat" -> {
                 if (!chatAtBottom) scrollToBottomCmd++ else page = "home"
             }
+            // tools 双击 = 回 home
+            "tools" -> page = "home"
+            // 拍照页双击 = 回 tools
+            "face" -> page = "tools"
             // settings 双击 = 返回上层：子页回主列表，主列表回 home
             "settings" -> if (settingsSub.isEmpty()) page = "home" else settingsBack()
             else -> finish()                 // home 双击 → 退出 App
@@ -464,12 +574,21 @@ class MainActivity : ComponentActivity() {
                 val n = settingsRows()
                 if (n > 0) settingsSel = (settingsSel + if (forward) -1 else 1).coerceIn(0, n - 1)
             }
-            // home：idle 状态前滑进设置，后滑看对话
+            // tools 页：前滑 = 选中项上移，后滑 = 选中项下移
+            "tools" -> {
+                if (TOOLS.isNotEmpty()) {
+                    toolsSel = (toolsSel + if (forward) -1 else 1).coerceIn(0, TOOLS.lastIndex)
+                }
+            }
+            // 拍照页没有可滚动项
+            "face" -> {}
+            // home：前滑进设置，后滑进小工具（单击才是进入对话）
             "home" -> page = if (forward) {
                 settingsSub = ""; settingsSel = 0
                 "settings"
             } else {
-                "chat"
+                toolsSel = 0
+                "tools"
             }
         }
     }

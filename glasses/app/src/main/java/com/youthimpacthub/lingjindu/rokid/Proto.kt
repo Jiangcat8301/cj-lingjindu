@@ -60,11 +60,20 @@ object Proto {
     // 运行进度（2026-12-15 加）：手机 → 眼镜，只发阶段不带内容 {phase:"thinking"|"tool"|"replying"|"idle"}
     const val T_PROGRESS = 17
 
+    // 拍照识人（2026-12-15 加）
+    const val T_TAKE_PHOTO = 18     // 手机 → 眼镜：静默拍照（requestId 由手机分配，回传给 T_PHOTO）
+    const val T_PHOTO = 19          // 眼镜 → 手机：JPEG 字节（requestId 同上）
+    const val T_IMAGE = 20          // 手机 → 眼镜：{id, ts, img} 小图（白底 alpha=亮度 PNG 的 base64），眼镜 chat 显示
+    const val T_FACE = 21           // 手机 → 眼镜：{id, result} 人脸识别结果（face.match|姓名 / face.unknown / face.noface / face.error|原因），挂在该图片消息下
+
     // 5 分钟录音（双声道 16k）= 19.2MB + 44B 头，留余量到 24MB
     const val MAX_PAYLOAD = 24 * 1024 * 1024
 
-    /** 历史消息一项（两端同构）：id / 文本 / 是不是我说的 / 时间戳（毫秒） */
-    data class HistItem(val id: Long, val text: String, val mine: Boolean, val ts: Long)
+    /** 历史消息一项（两端同构）：id / 文本 / 是不是我说的 / 时间戳（毫秒）/ 眼镜小图(base64，可空) / 人脸识别结果（可空） */
+    data class HistItem(
+        val id: Long, val text: String, val mine: Boolean, val ts: Long,
+        val img: String = "", val face: String = "",
+    )
 
     /** 会话摘要（两端同构）：id / 最后一条发给 agent 的指令 / 最后发送时间 / 消息条数 / 当前总 ctx */
     data class SessionBrief(
