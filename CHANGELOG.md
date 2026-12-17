@@ -5,7 +5,7 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **手机端 0.4.7 / `versionCode` 12，眼镜端 0.3.5 / `versionCode` 10**（未发布）。最近已发布版本是 v0.2.0。
+当前版本 **手机端 0.4.7 / `versionCode` 12，眼镜端 0.3.5 / `versionCode` 10**（已发布 v0.4.7）。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
 
 ## [v0.4.7] — 2026-12-17

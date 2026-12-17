@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.2.0--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.4.7--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -21,22 +21,22 @@ paths, and the glasses-side button interaction is heavily constrained. This proj
 glasses to speak, the phone transcribes it locally, hands it to the machine running your Hermes Agent, and pushes
 the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
-> 🚀 **[v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0) is out** — 2026-12-16. See [CHANGELOG](./CHANGELOG-en.md).
+> 🚀 **[v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7) is out** — 2026-12-17. See [CHANGELOG](./CHANGELOG-en.md).
 >
-> Highlights: **photo face recognition across both apps** — the phone gains a "Recognize" nav slot (glasses photo / camera / gallery),
-> on-device GhostFaceNets recognition with a local face library (enrol unknown faces, sync with the PC source of truth), and a new
-> "agent connection mode" setting (auto / LAN only / WAN only); the glasses gain **tools** and **face** pages (home taps into chat,
-> swipes back into tools — five pages in total), with the recognition result shown under the chat thumbnail and in home's "last exchange";
-> plus a fix for glasses photos coming out rotated 90° clockwise.
-> Current `versionName` / `versionCode`: glasses `0.3.5` / 10, phone `0.4.7` / 12 (protocol-compatible with v0.1.4, mixable; the download table above holds the v0.2.0 release APKs).
+> Highlights: **chat attachments and cloud staging** — an attachment bar above the phone composer (photo / camera / file, enabled by Feishu staging QR auth),
+> attachment previews in chat bubbles on both apps (image thumbnails, other files as "format icon + filename"), and a local copy on the phone that opens in the
+> system app; glasses home gains on-device battery (bolt while charging) and phone cellular signal bars; process-step folding, agent/model switching and
+> `T_DEL_MSG` / `T_SIGNAL` protocol additions on both apps.
+> Current `versionName` / `versionCode`: glasses `0.3.5` / 10, phone `0.4.7` / 12 (protocol-compatible with v0.1.4, mixable).
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.6 MB | `40141beb626ee58976f012901b11ffe655d55119d441974f102bdf14e69d3d30` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.2.0/lingjindu-glasses-v0.2.0.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | 95.7 MB | `997c5f7bf7cd756e17df340310660761eb4230e8d1864b3e3737849ee94123b2` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.2.0/lingjindu-phone-v0.2.0.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.6 MB | `17da533a528921cbcfd48b1475c5e2a2df8a41c73af1801f57ef3a2f1739de02` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.4.7/lingjindu-glasses-v0.4.7.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | 95.9 MB | `c55fbde4347e5c0367ed1e1c76ad1b9947726b27a7055c63b71bf7010cec35ff` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.4.7/lingjindu-phone-v0.4.7.apk) |
 >
 > Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
-> v0.1.4 is still at [releases/tag/v0.1.4](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4),
+> v0.2.0 is still at [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0),
+> v0.1.4 at [releases/tag/v0.1.4](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4),
 > v0.1.3 at [releases/tag/v0.1.3](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3),
 > v0.1.1 at [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1), v0.1.0 at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
 
