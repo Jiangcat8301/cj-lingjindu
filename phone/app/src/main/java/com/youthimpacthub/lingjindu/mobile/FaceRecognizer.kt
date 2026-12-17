@@ -69,6 +69,12 @@ object FaceRecognizer {
         msgIds.forEach {
             try { imgFile(ctx, it).delete() } catch (_: Throwable) {}
             try { thumbFile(ctx, it).delete() } catch (_: Throwable) {}
+            try {
+                imgDir(ctx).listFiles()?.filter { f -> f.name.startsWith("v$it.") }?.forEach { it.delete() }
+            } catch (_: Throwable) {}
+            try {
+                imgDir(ctx).listFiles()?.filter { f -> f.name.startsWith("a${it}_") }?.forEach { it.delete() }
+            } catch (_: Throwable) {}
         }
     }
 

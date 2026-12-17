@@ -39,6 +39,10 @@ class Link(
     private val onSetSession: (String) -> Unit,
     /** 眼镜拍照回传：JPEG 字节（requestId 是手机 T_TAKE_PHOTO 时分配的） */
     private val onPhoto: (Int, ByteArray) -> Unit = { _, _ -> },
+    /** 眼镜设置页问"当前智能体的模型列表" */
+    private val onModelListReq: () -> Unit = {},
+    /** 眼镜设置页切换当前智能体的模型（空 = 智能体默认） */
+    private val onSetModel: (String) -> Unit = {},
 ) {
     data class State(
         val connected: Boolean = false,
@@ -143,15 +147,15 @@ class Link(
     }
 
     /** 连某个设备并握手。token 为空 = 首次配对（眼镜会下发新 token）。 */
-    fun connect(device: BluetoothDevice, token: String, agent: String) {
+    fun connect(device: BluetoothDevice, token: String, agent: String, model: String = "") {
         gen++
         val myGen = gen
         worker?.interrupt()
         close()
-        worker = Thread({ runConnect(device, token, agent, myGen) }, "rfcomm-client").also { it.start() }
+        worker = Thread({ runConnect(device, token, agent, model, myGen) }, "rfcomm-client").also { it.start() }
     }
 
-    private fun runConnect(device: BluetoothDevice, token: String, agent: String, myGen: Int) {
+    private fun runConnect(device: BluetoothDevice, token: String, agent: String, model: String, myGen: Int) {
         var s: BluetoothSocket? = null
         val reportedDead = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
@@ -185,6 +189,7 @@ class Link(
                 .put("phoneName", Build.MODEL)
             if (token.isNotBlank()) hello.put("token", token)     // 已配对才带
             if (agent.isNotBlank()) hello.put("agent", agent)     // 当前激活的 agent 名，眼镜用来判断能否说话
+            hello.put("model", model)                             // 当前激活 agent 的模型（空 = 智能体默认），眼镜首页显示
             Proto.write(o, Proto.T_HELLO, 0, hello.toString().toByteArray())
 
             // 握手期间只认 HELLO_ACK；其余帧先攒着（万一顺序乱了也不丢）
@@ -229,6 +234,9 @@ class Link(
                     Proto.T_SESSION_LIST_REQ -> onSessionListReq()
                     Proto.T_SET_SESSION ->
                         onSetSession(JSONObject(String(f.payload, Charsets.UTF_8)).optString("id"))
+                    Proto.T_MODEL_LIST_REQ -> onModelListReq()
+                    Proto.T_SET_MODEL ->
+                        onSetModel(JSONObject(String(f.payload, Charsets.UTF_8)).optString("model"))
                 }
             }
         } catch (t: Throwable) {
@@ -254,8 +262,15 @@ class Link(
         sendFrame(Proto.T_TEXT, requestId, textPayload(msgId, text, ts, ctx))
 
     /** 用户指令本身（眼镜端右对齐显示） */
-    fun sendMine(text: String, requestId: Int, msgId: Long = 0L, ts: Long = 0L): Boolean =
-        sendFrame(Proto.T_TEXT_ME, requestId, textPayload(msgId, text, ts))
+    fun sendMine(text: String, requestId: Int, msgId: Long = 0L, ts: Long = 0L, files: List<String> = emptyList()): Boolean {
+        val obj = JSONObject().put("id", msgId).put("t", text).put("ts", ts).put("ctx", 0)
+        if (files.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            files.forEach { arr.put(it) }
+            obj.put("files", arr)
+        }
+        return sendFrame(Proto.T_TEXT_ME, requestId, obj.toString().toByteArray(Charsets.UTF_8))
+    }
 
     private fun textPayload(msgId: Long, text: String, ts: Long, ctx: Int = 0): ByteArray =
         JSONObject().put("id", msgId).put("t", text).put("ts", ts).put("ctx", ctx)
@@ -265,7 +280,9 @@ class Link(
     fun sendHistory(items: List<Proto.HistItem>, hasMore: Boolean, ctx: Int = 0): Boolean {
         val arr = org.json.JSONArray()
         items.forEach { h ->
-            arr.put(org.json.JSONArray().put(h.id).put(h.text).put(h.mine).put(h.ts).put(h.img).put(h.face))
+            val fa = org.json.JSONArray()
+            h.files.forEach { fa.put(it) }
+            arr.put(org.json.JSONArray().put(h.id).put(h.text).put(h.mine).put(h.ts).put(h.img).put(h.face).put(fa))
         }
         val payload = JSONObject().put("items", arr).put("hasMore", hasMore).put("ctx", ctx).toString()
         return sendFrame(Proto.T_HISTORY, 0, payload.toByteArray(Charsets.UTF_8))
@@ -275,10 +292,10 @@ class Link(
     fun sendTakePhoto(requestId: Int): Boolean = sendFrame(Proto.T_TAKE_PHOTO, requestId, ByteArray(0))
 
     /** 把图片消息的小图（base64 PNG）推给眼镜 chat 显示 */
-    fun sendImage(msgId: Long, ts: Long, imgBase64: String): Boolean =
+    fun sendImage(msgId: Long, ts: Long, imgBase64: String, kind: String = ""): Boolean =
         sendFrame(
             Proto.T_IMAGE, 0,
-            JSONObject().put("id", msgId).put("ts", ts).put("img", imgBase64)
+            JSONObject().put("id", msgId).put("ts", ts).put("img", imgBase64).put("kind", kind)
                 .toString().toByteArray(Charsets.UTF_8),
         )
 
@@ -301,6 +318,14 @@ class Link(
         return sendFrame(Proto.T_SESSION_LIST, 0, payload.toByteArray(Charsets.UTF_8))
     }
 
+    /** 当前激活智能体的模型列表 + 当前选的模型（空 = 智能体默认）。 */
+    fun sendModels(models: List<String>, current: String): Boolean {
+        val arr = org.json.JSONArray()
+        models.forEach { arr.put(it) }
+        val payload = JSONObject().put("models", arr).put("current", current).toString()
+        return sendFrame(Proto.T_MODEL_LIST, 0, payload.toByteArray(Charsets.UTF_8))
+    }
+
     /** 眼镜设置页问"手机上有哪些已注册的智能体"：回一份 id + 名字列表。 */
     fun sendAgents(agents: List<Pair<String, String>>): Boolean {
         val arr = org.json.JSONArray()
@@ -312,6 +337,18 @@ class Link(
     /** 运行进度（只发阶段，不发内容）：thinking / tool / replying / idle */
     fun sendProgress(phase: String): Boolean =
         sendFrame(Proto.T_PROGRESS, 0, JSONObject().put("phase", phase).toString().toByteArray(Charsets.UTF_8))
+
+    /** 通知眼镜删掉这些消息（按 message id） */
+    fun sendDelMsg(ids: List<Long>): Boolean {
+        if (ids.isEmpty()) return false
+        val arr = org.json.JSONArray()
+        ids.forEach { arr.put(it) }
+        return sendFrame(Proto.T_DEL_MSG, 0, JSONObject().put("ids", arr).toString().toByteArray(Charsets.UTF_8))
+    }
+
+    /** 手机卡信号格数（0..4）：眼镜 home 电池下方显示 */
+    fun sendSignal(level: Int): Boolean =
+        sendFrame(Proto.T_SIGNAL, 0, JSONObject().put("level", level.coerceIn(0, 4)).toString().toByteArray(Charsets.UTF_8))
 
     private fun sendFrame(type: Int, requestId: Int, payload: ByteArray): Boolean {
         val o = out ?: return false

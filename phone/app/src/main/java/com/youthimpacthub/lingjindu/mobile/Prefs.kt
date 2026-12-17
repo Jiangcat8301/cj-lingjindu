@@ -22,6 +22,49 @@ object Prefs {
     private val NET_MODE = stringPreferencesKey("netMode")
     private val FACE_SYNC_AT = longPreferencesKey("faceSyncAt")
     private val FACE_SYNC_REV = stringPreferencesKey("faceSyncRev")
+    private val CHAT_DRAFT = stringPreferencesKey("chatDraft")
+    private val ND_ID = stringPreferencesKey("netdiskFeishuId")
+    private val ND_SECRET = stringPreferencesKey("netdiskFeishuSecret")
+    private val ND_AT = longPreferencesKey("netdiskFeishuAt")
+    private val ND_FOLDER = stringPreferencesKey("netdiskFeishuFolder")
+
+    /** 已配对网盘（目前只有飞书）：(app_id, app_secret, 授权时刻 ms)；未配置 = null。 */
+    suspend fun readNetdisk(ctx: Context): Triple<String, String, Long>? {
+        val p = ctx.settings.data.first()
+        val id = p[ND_ID] ?: return null
+        val sec = p[ND_SECRET] ?: return null
+        return Triple(id, sec, p[ND_AT] ?: 0L)
+    }
+
+    suspend fun setNetdisk(ctx: Context, id: String, secret: String, at: Long) {
+        ctx.settings.edit {
+            it[ND_ID] = id
+            it[ND_SECRET] = secret
+            it[ND_AT] = at
+        }
+    }
+
+    suspend fun clearNetdisk(ctx: Context) {
+        ctx.settings.edit {
+            it.remove(ND_ID); it.remove(ND_SECRET); it.remove(ND_AT); it.remove(ND_FOLDER)
+        }
+    }
+
+    suspend fun readNetdiskFolder(ctx: Context): String = ctx.settings.data.first()[ND_FOLDER] ?: ""
+
+    suspend fun setNetdiskFolder(ctx: Context, token: String) {
+        ctx.settings.edit { it[ND_FOLDER] = token }
+    }
+
+    /** chat 输入框草稿（空串 = 没有草稿，key 已删）。 */
+    suspend fun readChatDraft(ctx: Context): String =
+        ctx.settings.data.first()[CHAT_DRAFT] ?: ""
+
+    suspend fun setChatDraft(ctx: Context, text: String) {
+        ctx.settings.edit {
+            if (text.isEmpty()) it.remove(CHAT_DRAFT) else it[CHAT_DRAFT] = text
+        }
+    }
 
     /** 选定的眼镜端 MAC + 版本 + 配对 token（token 由眼镜端首次连接时下发）。 */
     suspend fun readGlasses(ctx: Context): Triple<String?, String, String> {

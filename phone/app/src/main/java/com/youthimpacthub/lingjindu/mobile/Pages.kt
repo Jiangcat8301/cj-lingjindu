@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,12 +41,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -72,6 +76,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -110,6 +115,7 @@ private sealed class ChatRow {
     data class MsgRow(val msg: Msg, override val key: Any, val showTime: Boolean) : ChatRow()
     data class StepRow(val step: Step, override val key: Any) : ChatRow()
     data class StreamRow(val text: String, override val key: Any) : ChatRow()
+    data class DoneRow(val msgId: Long, val secs: Long, val expanded: Boolean, override val key: Any) : ChatRow()
 }
 
 @Composable
@@ -123,6 +129,8 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
     var zoomPath by remember { mutableStateOf<String?>(null) }
     /** 正在为哪条图片消息录入人脸（null = 没开弹窗） */
     var enrollMsg by remember { mutableStateOf<Msg?>(null) }
+    /** 已展开过程行的消息 id 集合（折叠态默认收起） */
+    var expandedSteps by remember(state.sessionId) { mutableStateOf(setOf<Long>()) }
 
     Box(Modifier.fillMaxSize()) {
         // 模型下载进度（首次启动下载中；下完就消失）
@@ -163,11 +171,14 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
 
             else -> {
                 val start = (msgs.size - window).coerceAtLeast(0)
+                // 文字输入面板展开时，列表底部多让出面板增高部分（gap 20 + 输入框 + 顶 12 ≈ 178u）
+                val extraBottom = if (state.composerOpen) 178.u() else 0.u()
                 val rows = remember(msgs, state.steps, start, state.timeMode, state.streamText,
-                    state.streamSid, state.sessionId) {
+                    state.streamSid, state.sessionId, expandedSteps) {
                     val stepsByMsg = state.steps.filter { it.messageId > 0 }.groupBy { it.messageId }
                     val stepsByUser = state.steps.filter { it.messageId == 0L }.groupBy { it.userMsgId }
                     val out = ArrayList<ChatRow>()
+                    var lastUserTs = 0L
                     for (i in start until msgs.size) {
                         val m = msgs[i]
                         val prev = if (i > 0) msgs[i - 1] else null
@@ -176,11 +187,21 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                             TimeMode.PerBatch -> prev == null || m.ts - prev.ts > BATCH_GAP_MS
                         }
                         if (m.role == "user") {
+                            lastUserTs = m.ts
                             out += ChatRow.MsgRow(m, "m$i", show)
                             stepsByUser[m.id]?.forEach { out += ChatRow.StepRow(it, "s${it.id}") }
                         } else {
-                            stepsByMsg[m.id]?.forEach { out += ChatRow.StepRow(it, "s${it.id}") }
-                            out += ChatRow.MsgRow(m, "m$i", show)
+                            val st = stepsByMsg[m.id]
+                            if (st.isNullOrEmpty()) {
+                                out += ChatRow.MsgRow(m, "m$i", show)
+                            } else {
+                                // 有过程步骤的回合适并成一行「请求耗时 Ns」，点开才看过程
+                                val open = m.id in expandedSteps
+                                val secs = if (lastUserTs > 0 && m.ts >= lastUserTs) ((m.ts - lastUserTs) / 1000).coerceAtLeast(1) else 1L
+                                out += ChatRow.DoneRow(m.id, secs, open, "d${m.id}")
+                                if (open) st.forEach { out += ChatRow.StepRow(it, "s${it.id}") }
+                                out += ChatRow.MsgRow(m, "m$i", show)
+                            }
                         }
                     }
                     // 正在流式返回的回复草稿（还没落库的 assistant 消息）
@@ -196,7 +217,7 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                     reverseLayout = true,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 30.u(), end = 30.u(),
-                        top = 20.u(), bottom = 140.u()),
+                        top = 20.u(), bottom = 140.u() + extraBottom),
                 ) {
                     items(rows.asReversed(), key = { it.key }) { row ->
                         Column {
@@ -206,10 +227,14 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                                         TimeStamp(fmtMsg(row.msg.ts),
                                             center = state.timeMode == TimeMode.PerBatch)
                                     }
-                                    MessageBubble(row.msg, state, onEnroll = { enrollMsg = it }) { zoomPath = it }
+                                    MessageBubble(row.msg, state, onEnroll = { enrollMsg = it }, onDiscard = { state.discardFaceMessage(it) }) { zoomPath = it }
                                 }
                                 is ChatRow.StepRow -> StepLine(row.step, state.liveStepId,
                                     state.liveStepSince, state.lang)
+                                is ChatRow.DoneRow -> DoneLine(row, state.lang) {
+                                    expandedSteps = if (row.expanded) expandedSteps - row.msgId
+                                                      else expandedSteps + row.msgId
+                                }
                                 is ChatRow.StreamRow -> StreamBubble(row.text)
                             }
                         }
@@ -223,17 +248,17 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                             if (last >= rows.size - 3 && window < msgs.size) window += PAGE
                         }
                 }
-                // 新消息到 → 回到底部
-                var shownCount by remember { mutableIntStateOf(msgs.size) }
-                LaunchedEffect(msgs.size) {
-                    if (msgs.size > shownCount) listState.animateScrollToItem(0)
-                    shownCount = msgs.size
+                // 是否停在底部（reverseLayout：index 0 在底部 → !canScrollBackward）
+                val atBottom by remember { derivedStateOf { !listState.canScrollBackward } }
+                // 过程行 / 新消息出现 → 只在底部时自动滚到底；折叠（行数减少）时不拉
+                LaunchedEffect(rows.size, msgs.size) {
+                    if (atBottom && rows.isNotEmpty()) listState.animateScrollToItem(0)
                 }
                 // 右侧细滚动条（Compose 的 LazyColumn 默认没有滚动条）
                 ChatScrollBar(
                     listState,
                     Modifier.align(Alignment.CenterEnd).fillMaxHeight()
-                        .padding(top = 20.u(), bottom = 140.u())
+                        .padding(top = 20.u(), bottom = 140.u() + extraBottom)
                         .width(6.u())
                         .padding(end = 2.u()),
                 )
@@ -371,9 +396,89 @@ private fun TimeStamp(text: String, center: Boolean) {
 }
 
 @Composable
-private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onZoom: (String) -> Unit) {
-    if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onZoom)
-    else Bubble(m.content, mine = m.role == "user", error = m.role == "error")
+private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onDiscard: (Msg) -> Unit, onZoom: (String) -> Unit) {
+    if (m.mediaKind == "audio") {
+        AudioBubble(m, state.lang)
+        return
+    }
+    if (m.attach.isBlank()) {
+        if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onDiscard, onZoom)
+        else Bubble(m.content, mine = m.role == "user", error = m.role == "error")
+        return
+    }
+    // 带附件的用户消息：图片预览 + 「图标 文件名」行 + 文字（有才显示）
+    val files = attachItemsFrom(m.attach)
+    Column {
+        if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onDiscard, onZoom)
+        if (files.isNotEmpty()) FileAttachRows(files)
+        if (m.content.isNotBlank()) Bubble(m.content, mine = true, error = false)
+    }
+}
+
+/** 用户消息附件里的非图片文件：一行一个「格式图标 文件名」，文件名超长省略 */
+@Composable
+private fun FileAttachRows(files: List<Pair<String, String>>) {
+    val p = LocalPalette.current
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.u()), horizontalAlignment = Alignment.End) {
+        files.forEach { (name, path) ->
+            Row(
+                Modifier.padding(vertical = 2.u())
+                    .widthIn(max = 300.u())
+                    .clip(RoundedCornerShape(12.u()))
+                    .background(p.surface)
+                    .clickable(enabled = path.isNotBlank()) {
+                        // 点开用系统默认对应格式的 App 查看本地副本
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+                        openLocalMedia(ctx, path, mime)
+                    }
+                    .padding(horizontal = 10.u(), vertical = 8.u()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    FileGlyph.of(name).toString(), color = p.accent, fontSize = 18.sp,
+                    fontFamily = FileGlyph.family, maxLines = 1,
+                )
+                Spacer(Modifier.width(8.u()))
+                Text(
+                    name, color = p.text, fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 226.u()),
+                )
+            }
+        }
+    }
+}
+
+/** 打开系统播放器播放本地媒体（视频 / 音频） */
+private fun openLocalMedia(ctx: Context, path: String, mime: String) {
+    try {
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", java.io.File(path))
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(i)
+    } catch (_: Throwable) {}
+}
+
+/** 音频消息：一个「播放音频」按钮，点了交给系统播放器 */
+@Composable
+private fun AudioBubble(m: Msg, lang: Lang) {
+    val p = LocalPalette.current
+    val ctx = LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.u()),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.u())).background(p.accent3)
+                .clickable { openLocalMedia(ctx, m.mediaPath, "audio/*") }
+                .padding(horizontal = 12.u(), vertical = 8.u()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("▶", color = p.onAccent, fontSize = 13.sp)
+            Spacer(Modifier.width(6.u()))
+            Text(t("chat.playAudio", lang), color = p.onAccent, fontSize = 13.sp)
+        }
+    }
 }
 
 /**
@@ -382,27 +487,46 @@ private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onZo
  * 命中本地库 → 姓名；未录入（face.unknown）→ 「人脸入库」按钮（点了弹人名/备注窗口）。
  */
 @Composable
-private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onZoom: (String) -> Unit) {
+private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onDiscard: (Msg) -> Unit, onZoom: (String) -> Unit) {
     val p = LocalPalette.current
     val dark = LocalDark.current
+    val ctx = LocalContext.current
+    val mine = m.role == "user"
+    val isVideo = m.mediaKind == "video"
     val maxW = (LocalConfiguration.current.screenWidthDp * 0.5f).dp
     val bmp = remember(m.imgPath) { android.graphics.BitmapFactory.decodeFile(m.imgPath) }
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.u()), horizontalAlignment = Alignment.End) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 6.u()),
+        horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+    ) {
         Box(
             Modifier.clip(RoundedCornerShape(16.u())).background(p.accent).padding(2.u()),
         ) {
             Box(Modifier.widthIn(max = maxW).clip(RoundedCornerShape(14.u()))) {
                 if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = t("face.image", lang),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.widthIn(max = maxW - 4.u())
-                            .clip(RoundedCornerShape(14.u()))
-                            .clickable { onZoom(m.imgPath) },
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = t("face.image", lang),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.widthIn(max = maxW - 4.u())
+                                .clip(RoundedCornerShape(14.u()))
+                                .clickable {
+                                    if (isVideo && m.mediaPath.isNotBlank()) openLocalMedia(ctx, m.mediaPath, "video/*")
+                                    else onZoom(m.imgPath)
+                                },
+                        )
+                        if (isVideo) {
+                            Box(
+                                Modifier.size(40.u()).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("▶", color = Color.White, fontSize = 18.sp)
+                            }
+                        }
+                    }
                 }
-                if (m.faceResult.isBlank()) {
+                if (mine && m.faceTask.isNotBlank() && m.faceResult.isBlank()) {
                     Box(
                         Modifier.matchParentSize()
                             .background((if (dark) Color.Black else Color.White).copy(alpha = 0.5f)),
@@ -421,23 +545,71 @@ private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onZoom: (St
             }
         }
         if (m.faceResult.isNotBlank()) {
-            Spacer(Modifier.height(4.u()))
-            if (m.faceResult == "face.unknown") {
-                Text(
-                    t("face.enroll", lang),
-                    color = p.accent,
-                    fontSize = 12.sp,
-                    modifier = Modifier.clickable { onEnroll(m) }
-                        .padding(vertical = 4.u(), horizontal = 4.u()),
-                )
+            Spacer(Modifier.height(5.u()))
+            val unknown = m.faceResult == "face.unknown"
+            // 结果行：紫色主色圆角底 + 白字（细字太不显眼）；未录入 = 「人脸入库」+「放弃」两个按钮
+            if (unknown) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.u())).background(p.accent3)
+                            .clickable { onEnroll(m) }.padding(horizontal = 10.u(), vertical = 5.u()),
+                    ) {
+                        Text(
+                            t("face.enroll", lang), color = p.onAccent,
+                            fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Spacer(Modifier.width(8.u()))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.u())).background(p.control)
+                            .clickable { onDiscard(m) }.padding(horizontal = 10.u(), vertical = 5.u()),
+                    ) {
+                        Text(
+                            t("face.discard", lang), color = p.text,
+                            fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             } else {
-                Text(tf(m.faceResult, lang), color = p.muted, fontSize = 12.sp)
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.u()))
+                        .background(p.accent3)
+                        .padding(horizontal = 10.u(), vertical = 5.u()),
+                ) {
+                    Text(
+                        tf(m.faceResult, lang),
+                        color = p.onAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
         }
     }
 }
 
 /** 过程步骤行：不加框、稍暗、单行（思考中…… 3s / 调用工具：xxx） */
+/** 折叠后的过程行：请求耗时 Ns，点一下展开/收起 */
+@Composable
+private fun DoneLine(row: ChatRow.DoneRow, lang: Lang, onToggle: () -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 3.u()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            String.format(t("progress.cost", lang), row.secs),
+            color = p.muted, fontSize = 12.5.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        Text(
+            t(if (row.expanded) "chat.collapse" else "chat.expand", lang),
+            color = p.muted, fontSize = 11.sp,
+        )
+    }
+}
+
 @Composable
 private fun StepLine(step: Step, liveStepId: Long, liveStepSince: Long, lang: Lang) {
     val p = LocalPalette.current
@@ -494,6 +666,7 @@ private fun Bubble(content: String, mine: Boolean, error: Boolean) {
         Modifier.fillMaxWidth().padding(vertical = 6.u()),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
+        SelectionContainer {
         Text(
             content,
             color = fg,
@@ -510,6 +683,7 @@ private fun Bubble(content: String, mine: Boolean, error: Boolean) {
                 .background(bg)
                 .padding(horizontal = 14.u(), vertical = 10.u()),
         )
+        }
     }
 }
 
@@ -524,6 +698,28 @@ fun AgentPage(state: AppState) {
     var editing by remember { mutableStateOf<Agent?>(null) }
     var deleting by remember { mutableStateOf<Agent?>(null) }
     var clearing by remember { mutableStateOf<Agent?>(null) }
+    // 模型选择弹窗：给哪个 agent 选 / 拉到的清单 / 加载中 / 拉失败
+    var modelFor by remember { mutableStateOf<Agent?>(null) }
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelLoading by remember { mutableStateOf(false) }
+    var modelFailed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun openModelPicker(a: Agent) {
+        modelFor = a
+        models = emptyList()
+        modelFailed = false
+        modelLoading = true
+        scope.launch {
+            try {
+                val list = state.modelOptionsOf(a)
+                models = list
+                modelFailed = list.isEmpty()
+            } catch (_: Throwable) {
+                modelFailed = true
+            }
+            modelLoading = false
+        }
+    }
 
     BoxWithConstraints(
         Modifier.fillMaxSize().onGloballyPositioned { pageAt = it.positionInWindow() },
@@ -552,7 +748,7 @@ fun AgentPage(state: AppState) {
         // 长按菜单：Popup 按窗口坐标贴在手指上（DropdownMenu 只会挂在卡片锚点下方 = 卡片左下角）
         menuFor?.let { a ->
             val w = 168.u()
-            val h = 200.u()          // 4 项菜单的估算高，只用来把菜单夹在屏内
+            val h = 244.u()          // 5 项菜单的估算高，只用来把菜单夹在屏内
             // Popup 的 offset 是相对**父布局**的，不是窗口 → 先减掉本页原点
             val rel = menuAt - pageAt
             val dx = with(density) { rel.x.toDp() }
@@ -572,6 +768,10 @@ fun AgentPage(state: AppState) {
                     MenuRow(t("agent.menu.activate", state.lang), p.text) {
                         menuFor = null
                         state.activateAgent(a.id)
+                    }
+                    MenuRow(t("agent.menu.model", state.lang), p.text) {
+                        menuFor = null
+                        openModelPicker(a)
                     }
                     MenuRow(t("agent.menu.edit", state.lang), p.text) {
                         menuFor = null
@@ -612,6 +812,16 @@ fun AgentPage(state: AppState) {
                 state.deleteAgent(a.id)
                 deleting = null
                 state.toast = t("agent.deleted", state.lang)
+            },
+        )
+    }
+    modelFor?.let { a ->
+        ModelPickerDialog(
+            a = a, models = models, loading = modelLoading, failed = modelFailed, lang = state.lang,
+            onDismiss = { modelFor = null },
+            onPick = { m ->
+                state.setAgentModel(a.id, m)
+                modelFor = null
             },
         )
     }
@@ -676,6 +886,66 @@ private fun AgentEditDialog(
                     Text(t("common.confirm", lang), color = p.onAccent, fontSize = 14.sp)
                 }
             }
+        }
+    }
+}
+
+/**
+ * 指定大语言模型：列出该智能体所在 api server 的可用模型。
+ * 首项 = 智能体默认（不传 model，走 profile 默认）；当前选中的那项标「当前」。
+ */
+@Composable
+internal fun ModelPickerDialog(
+    a: Agent, models: List<String>, loading: Boolean, failed: Boolean, lang: Lang,
+    onDismiss: () -> Unit, onPick: (String) -> Unit,
+) {
+    val p = LocalPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface)
+                .padding(20.u()),
+        ) {
+            Text(
+                t("agent.menu.model", lang) + " · " + a.displayName,
+                color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(12.u()))
+            when {
+                loading -> Text(t("model.loading", lang), color = p.muted, fontSize = 13.sp)
+                failed -> Text(t("model.loadFail", lang), color = p.accentText, fontSize = 13.sp)
+                else -> Column(Modifier.heightIn(max = 380.u()).verticalScroll(rememberScrollState())) {
+                    ModelRow(t("model.agentDefault", lang), a.model.isBlank(), lang, p) { onPick("") }
+                    models.forEach { m -> ModelRow(m, m == a.model, lang, p) { onPick(m) } }
+                }
+            }
+            Spacer(Modifier.height(14.u()))
+            Box(
+                Modifier.fillMaxWidth().height(40.u()).clip(RoundedCornerShape(8.u())).background(p.control)
+                    .clickable { onDismiss() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(t("common.cancel", lang), color = p.text, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+/** 模型列表的一行；当前选中的标「当前」。 */
+@Composable
+private fun ModelRow(name: String, current: Boolean, lang: Lang, p: Palette, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(vertical = 10.u(), horizontal = 2.u()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            name, color = if (current) p.accentText else p.text, fontSize = 13.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        if (current) {
+            Spacer(Modifier.width(8.u()))
+            Text(t("model.current", lang), color = p.muted, fontSize = 11.sp)
         }
     }
 }
@@ -748,6 +1018,12 @@ fun AgentCard(a: Agent, lang: Lang, onClick: () -> Unit, onLongClick: (Offset) -
             Spacer(Modifier.height(6.u()))
             Text(a.base, color = p.muted, fontSize = 12.sp)
         }
+        // 模型行（内网/外网下面）：该智能体指定的模型，空 = 智能体默认
+        Spacer(Modifier.height(2.u()))
+        Text(
+            t("agent.model", lang) + " " + a.model.ifBlank { t("model.agentDefault", lang) },
+            color = p.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
         if (a.note.isNotBlank()) {
             Spacer(Modifier.height(8.u()))
             Text(a.note, color = p.text, fontSize = 13.sp, maxLines = 3)
@@ -863,6 +1139,7 @@ fun SettingsPage(state: AppState, scope: CoroutineScope) {
         SettingCard(t("punct.title", state.lang)) { PunctSection(state, scope) }
 
         SettingCard(t("face.title", state.lang)) { FaceSection(state, scope) }
+        SettingCard(t("netdisk.title", state.lang)) { NetdiskSection(state) }
 
         SettingCard(t("set.sessions", state.lang)) {
             Text(
@@ -1268,6 +1545,41 @@ private fun PunctSection(state: AppState, scope: CoroutineScope) {
  * 卡片里显示已下载/未下载、进度条与下载/删除按钮。
  */
 @Composable
+private fun NetdiskSection(state: AppState) {
+    val p = LocalPalette.current
+    Column {
+        Text(t("netdisk.desc", state.lang), color = p.muted, fontSize = 12.sp)
+        Spacer(Modifier.height(10.u()))
+        if (state.netdiskReady) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    String.format(
+                        Locale.getDefault(), t("netdisk.paired", state.lang),
+                        SimpleDateFormat("yyyy.MM.dd", Locale.getDefault()).format(Date(state.netdiskAt)),
+                    ),
+                    color = p.text, fontSize = 13.sp, modifier = Modifier.weight(1f),
+                )
+                Text(
+                    t("netdisk.remove", state.lang),
+                    color = p.accentText, fontSize = 13.sp,
+                    modifier = Modifier.clickable { state.removeNetdisk() }.padding(vertical = 4.u()),
+                )
+            }
+            Spacer(Modifier.height(10.u()))
+        } else {
+            Text(t("netdisk.empty", state.lang), color = p.muted, fontSize = 12.sp)
+            Spacer(Modifier.height(10.u()))
+        }
+        Box(
+            Modifier.clip(RoundedCornerShape(8.u())).background(p.accent)
+                .clickable { state.netdiskScan = true }.padding(horizontal = 14.u(), vertical = 8.u()),
+        ) {
+            Text(t("netdisk.scan", state.lang), color = p.onAccent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
 private fun FaceSection(state: AppState, scope: CoroutineScope) {
     val p = LocalPalette.current
     Column {
@@ -1372,6 +1684,18 @@ private fun FaceSection(state: AppState, scope: CoroutineScope) {
                 )
             }
         }
+        Spacer(Modifier.height(14.u()))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                String.format(Locale.getDefault(), t("face.unknownCount", state.lang), state.unknownFaceCount.toString()),
+                color = p.muted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+            )
+            Text(
+                t("face.clearUnknown", state.lang),
+                color = p.accent, fontSize = 13.sp,
+                modifier = Modifier.clickable { state.clearUnknownFaces() }.padding(vertical = 4.u()),
+            )
+        }
         Spacer(Modifier.height(10.u()))
         Text(t("face.source", state.lang), color = p.muted, fontSize = 11.sp)
     }
@@ -1391,25 +1715,6 @@ internal fun DialogBtn(
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = fg, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.u()))
-    }
-}
-
-/** 图片来源选项行（识别菜单用）：不可用时置灰、不响应点击。 */
-@Composable
-internal fun FaceMenuRow(text: String, enabled: Boolean, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    Box(
-        Modifier.fillMaxWidth().padding(vertical = 4.u()).height(44.u())
-            .clip(RoundedCornerShape(10.u())).background(p.control)
-            .then(if (enabled) Modifier.clickable { onClick() } else Modifier),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            text,
-            color = if (enabled) p.text else p.muted.copy(alpha = 0.5f),
-            fontSize = 14.sp,
-            modifier = Modifier.padding(horizontal = 14.u()),
-        )
     }
 }
 

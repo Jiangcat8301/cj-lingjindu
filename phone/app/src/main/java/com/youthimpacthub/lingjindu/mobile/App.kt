@@ -1,6 +1,7 @@
 package com.youthimpacthub.lingjindu.mobile
 
 import android.Manifest
+import android.net.Uri
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,6 +9,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -15,14 +17,18 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,12 +42,21 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -61,27 +76,48 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class Page { Chat, Agent, Settings }
 
@@ -227,6 +263,8 @@ class AppState(private val ctx: Context) {
                     "glasses.paired|${st.deviceName}|${st.glassesVersion}"
                 else
                     "glasses.connected|${st.deviceName}|${st.glassesVersion}"
+                pushModelList()          // 连上就把模型清单与当前所选推给眼镜（home/设置页要用）
+                link.sendSignal(cellSignalLevel(ctx))   // 连上先把信号格数推过去，别等下一轮 15s
                 val addr = pendingAddress
                 if (addr != null) {
                     glassesAddress = addr
@@ -297,6 +335,11 @@ class AppState(private val ctx: Context) {
             link.sendSessions(briefs, sessionId ?: "")
         },
         onPhoto = { _, bytes -> handleGlassesPhoto(bytes) },
+        onModelListReq = { pushModelList() },
+        onSetModel = { model ->
+            val a = active
+            if (a != null) setAgentModel(a.id, model)
+        },
     )
 
     /** 眼镜端 App 重启后 socket 会断，手机这边没有重连 → 断线后按已选设备自动重连。 */
@@ -310,7 +353,7 @@ class AppState(private val ctx: Context) {
             try {
                 val dev = android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr)
                 pendingAddress = addr
-                link.connect(dev, glassesToken, active?.label ?: "")
+                link.connect(dev, glassesToken, active?.label ?: "", active?.model ?: "")
             } catch (_: Throwable) {
             }
         }
@@ -338,7 +381,7 @@ class AppState(private val ctx: Context) {
         glassesProbing = true
         val paired = address == glassesAddress
         glassesStatus = if (paired) "glasses.connecting" else "glasses.pairing"
-        link.connect(dev, if (paired) glassesToken else "", active?.label ?: "")
+        link.connect(dev, if (paired) glassesToken else "", active?.label ?: "", active?.model ?: "")
     }
 
     /** 眼镜录音 → 本地 ASR → 指令先回眼镜 → 存进当前 session 并问 agent → 回复也回眼镜。 */
@@ -386,7 +429,7 @@ class AppState(private val ctx: Context) {
                     img = android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
                 }
             }
-            Proto.HistItem(m.id, m.content, m.role == "user", m.ts, img, m.faceResult)
+            Proto.HistItem(m.id, m.content, m.role == "user", m.ts, img, m.faceResult, attachFilesFrom(m.attach))
         }
         return items to hasMore
     }
@@ -459,6 +502,9 @@ class AppState(private val ctx: Context) {
     /** 本地库人数（按 person_id 去重） */
     var faceCount by mutableStateOf(0)
         private set
+    /** 未标识人脸（face.unknown）消息条数（settings 卡片显示 + 清空按钮） */
+    var unknownFaceCount by mutableStateOf(0)
+        private set
     /** 上次同步成功时刻（ms）；0 = 还没同步过 */
     var faceSyncAt by mutableStateOf(0L)
         private set
@@ -508,6 +554,265 @@ class AppState(private val ctx: Context) {
         confirmText = null
     }
 
+    /* ---------- chat 文字输入面板（chat 页单击大圆钮展开；长按仍是录音） ---------- */
+    var composerOpen by mutableStateOf(false)
+    var chatDraft by mutableStateOf("")
+        private set
+    private var draftJob: kotlinx.coroutines.Job? = null
+    private val ioScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+
+    /** 输入框每次变化：500ms 内没有新输入才写盘（debounce）；切页 / 收起 / 发送时立即 flush。 */
+    fun setDraft(text: String) {
+        chatDraft = text
+        draftJob?.cancel()
+        draftJob = ioScope.launch {
+            delay(500)
+            Prefs.setChatDraft(ctx, text)
+        }
+    }
+
+    private fun flushDraft() {
+        draftJob?.cancel()
+        draftJob = null
+        val text = chatDraft
+        ioScope.launch { Prefs.setChatDraft(ctx, text) }
+    }
+
+    /** 展开文字输入面板（chat 页、有激活 agent、未在确认框）。不依赖 ASR 模型。 */
+    fun openComposer() {
+        if (composerOpen) return
+        if (page != Page.Chat || active == null || confirming) return
+        composerOpen = true
+    }
+
+    /** 收起面板：草稿立即落盘（不清空）。 */
+    fun closeComposer() {
+        if (!composerOpen) return
+        composerOpen = false
+        flushDraft()
+    }
+
+    /** 发送草稿（trim 后为空且没有附件不发）；附件与文字一起发给 agent；发送后清掉草稿缓存。 */
+    fun sendDraft(scope: CoroutineScope) {
+        val text0 = chatDraft.trim()
+        val atts = attachments
+        if (text0.isEmpty() && atts.isEmpty()) return
+        chatDraft = ""
+        draftJob?.cancel()
+        draftJob = null
+        ioScope.launch { Prefs.setChatDraft(ctx, "") }
+        composerOpen = false
+        scope.launch {
+            var text = text0
+            val imageParts = ArrayList<String>()
+            var failed = false
+            for (a in atts) {
+                val f = java.io.File(a.path)
+                if (!f.exists()) continue
+                if (a.kind == "image") {
+                    val b64 = android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+                    imageParts.add("data:image/jpeg;base64,$b64")
+                } else {
+                    val ext = a.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    val isText = ext in setOf("txt", "md", "csv", "json", "log", "xml", "yaml", "yml", "ini", "conf", "kt", "java", "py", "js", "ts", "html", "css", "sql", "sh", "bat", "toml")
+                    if (isText && f.length() <= 2_000_000) {
+                        val body = f.readText()
+                        text += "\n\n[附件] ${a.name}\n$body"
+                    } else {
+                        if (!netdiskReady) {
+                            ui { toast = t("netdisk.need", lang) }
+                            failed = true
+                            break
+                        }
+                        val ft = withContext(kotlinx.coroutines.Dispatchers.IO) { uploadToNetdisk(a.name, f.readBytes()) }
+                        if (ft == null) {
+                            ui { toast = t("netdisk.uploadFail", lang) }
+                            failed = true
+                            break
+                        }
+                        text += "\n\n[附件] ${a.name}|feishu:$ft"
+                    }
+                }
+            }
+            if (failed) {
+                // 发送失败：把附件和草稿还回去，别丢
+                ui { attachments = atts; setDraft(text0); composerOpen = true }
+                return@launch
+            }
+            val imageFiles = atts.filter { it.kind == "image" }.map { it.path }
+            val display = if (text0.isEmpty() && imageFiles.isNotEmpty()) "[图片]" else text0
+            send(
+                text, imageParts = imageParts, displayText = display, imageFiles = imageFiles,
+                attachFiles = atts.filter { it.kind != "image" }.map { it.name to it.path },
+            )
+            attachments = emptyList()
+            atts.forEach { runCatching { java.io.File(it.path).delete() } }
+        }
+    }
+
+    /* ---------- 网盘暂存（飞书云盘） ---------- */
+    /** 已配对网盘的授权时刻（ms）；0 = 没配 */
+    var netdiskAt by mutableStateOf(0L)
+        private set
+    /** 网盘授权码扫码层是否打开 */
+    var netdiskScan by mutableStateOf(false)
+    private var netdiskId by mutableStateOf("")
+    private var netdiskSecret by mutableStateOf("")
+    private var netdiskFolder by mutableStateOf("")
+    @Volatile private var netdiskToken = ""
+    val netdiskReady: Boolean get() = netdiskAt > 0L
+
+    /** 扫到网盘授权码（LJD-NETDISK:1|feishu|<app_id>|<app_secret>）→ 验证 → 存本地。 */
+    fun attachNetdisk(text: String) {
+        val parts = text.trim().split("|", limit = 4)
+        if (parts.size < 4 || parts[0] != "LJD-NETDISK:1" || parts[1] != "feishu" ||
+            parts[2].isBlank() || parts[3].isBlank()) {
+            netdiskScan = false
+            toast = t("netdisk.badQr", lang)
+            return
+        }
+        val id = parts[2].trim()
+        val sec = parts[3].trim()
+        ioScope.launch {
+            try {
+                val tok = Netdisk.verify(id, sec)
+                val folder = Netdisk.ensureFolder(tok, "")
+                val now = System.currentTimeMillis()
+                Prefs.setNetdisk(ctx, id, sec, now)
+                Prefs.setNetdiskFolder(ctx, folder)
+                ui {
+                    netdiskAt = now
+                    netdiskId = id
+                    netdiskSecret = sec
+                    netdiskFolder = folder
+                    netdiskToken = tok
+                    netdiskScan = false
+                    toast = t("netdisk.done", lang)
+                }
+            } catch (e: Throwable) {
+                ui {
+                    netdiskScan = false
+                    toast = String.format(Locale.getDefault(), t("netdisk.fail", lang), e.message ?: "?")
+                }
+            }
+        }
+    }
+
+    /** 移除已配对网盘（只删手机本地凭据）。 */
+    fun removeNetdisk() {
+        ioScope.launch { Prefs.clearNetdisk(ctx) }
+        netdiskAt = 0L
+        netdiskId = ""
+        netdiskSecret = ""
+        netdiskFolder = ""
+        netdiskToken = ""
+        toast = t("netdisk.removed", lang)
+    }
+
+    /** 上传一个附件到飞书云盘 cj-lingjindu-temp（后台线程调）；返回 file_token，失败 null。 */
+    fun uploadToNetdisk(name: String, bytes: ByteArray): String? {
+        if (!netdiskReady) return null
+        return try {
+            val tok = netdiskToken.ifBlank { Netdisk.token(netdiskId, netdiskSecret).also { netdiskToken = it } }
+            val folder = Netdisk.ensureFolder(tok, netdiskFolder)
+            if (folder.isNotBlank() && folder != netdiskFolder) {
+                netdiskFolder = folder
+                ioScope.launch { Prefs.setNetdiskFolder(ctx, folder) }
+            }
+            Netdisk.upload(tok, folder, name, bytes)
+        } catch (e: Throwable) {
+            android.util.Log.w("lingjindu", "netdisk upload failed: $e")
+            null
+        }
+    }
+
+    /* ---------- 附件（文字输入面板上方按钮排） ---------- */
+    /** 待发送附件：image = 图片（path 指向缓存 jpeg），file = 文件（path 指向缓存副本） */
+    class Attachment(val key: String, val kind: String, val name: String, val path: String, val size: Long)
+
+    var attachments by mutableStateOf<List<Attachment>>(emptyList())
+        private set
+    private var attSeq = 0
+
+    /** 选图/拍照：解码 → 最长边 1600 → JPEG q80 存到 cacheDir/att/，再入列。 */
+    fun addAttachmentImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        ioScope.launch {
+            val added = ArrayList<Attachment>()
+            uris.forEach { uri ->
+                try {
+                    val bmp = android.graphics.BitmapFactory.decodeStream(ctx.contentResolver.openInputStream(uri))
+                        ?: return@forEach
+                    val scaled = faceScale(bmp, 1600)
+                    if (scaled !== bmp) bmp.recycle()
+                    val f = java.io.File(ctx.cacheDir, "att").also { it.mkdirs() }
+                    val out = java.io.File(f, "att_${System.nanoTime()}.jpg")
+                    out.outputStream().use { scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+                    scaled.recycle()
+                    added.add(Attachment("a" + (attSeq++), "image", out.name, out.absolutePath, out.length()))
+                } catch (_: Throwable) {}
+            }
+            ui { attachments = attachments + added }
+        }
+    }
+
+    fun addAttachmentImageFile(file: java.io.File) {
+        if (!file.exists() || file.length() == 0L) return
+        ioScope.launch {
+            try {
+                val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath) ?: return@launch
+                val scaled = faceScale(bmp, 1600)
+                if (scaled !== bmp) bmp.recycle()
+                val f = java.io.File(ctx.cacheDir, "att").also { it.mkdirs() }
+                val out = java.io.File(f, "att_${System.nanoTime()}.jpg")
+                out.outputStream().use { scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+                scaled.recycle()
+                ui { attachments = attachments + Attachment("a" + (attSeq++), "image", out.name, out.absolutePath, out.length()) }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    /** 从文件浏览器选的附件（多个）：复制到 cacheDir/att/ 并入列。 */
+    fun addAttachmentFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        ioScope.launch {
+            val added = ArrayList<Attachment>()
+            uris.forEach { uri ->
+                try {
+                    val name = queryDisplayName(uri) ?: "file_${System.nanoTime()}"
+                    val f = java.io.File(ctx.cacheDir, "att").also { it.mkdirs() }
+                    val out = java.io.File(f, "att_${System.nanoTime()}_${name.take(60)}")
+                    ctx.contentResolver.openInputStream(uri)?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
+                        ?: return@forEach
+                    added.add(Attachment("a" + (attSeq++), "file", name, out.absolutePath, out.length()))
+                } catch (_: Throwable) {}
+            }
+            ui { attachments = attachments + added }
+        }
+    }
+
+    fun removeAttachment(key: String) {
+        attachments = attachments.filterNot { it.key == key }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = try {
+        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (i >= 0) c.getString(i) else null
+            } else null
+        }
+    } catch (_: Throwable) { null }
+
+    private fun faceScale(src: android.graphics.Bitmap, maxSide: Int): android.graphics.Bitmap {
+        val m = maxOf(src.width, src.height)
+        if (m <= maxSide) return src
+        val s = maxSide.toFloat() / m
+        return android.graphics.Bitmap.createScaledBitmap(src, (src.width * s).toInt(), (src.height * s).toInt(), true)
+    }
+
     /**
      * 初始化（读本地配置 → 建库 → 起配对端口 → 自动重连上次选的眼镜）。
      *
@@ -532,11 +837,19 @@ class AppState(private val ctx: Context) {
         lang = l
         theme = th
         netMode = Prefs.readNetMode(ctx)
+        chatDraft = Prefs.readChatDraft(ctx)
         val (addr, ver, tok) = Prefs.readGlasses(ctx)
         glassesAddress = addr
         glassesVersion = ver
         glassesToken = tok
         watchNetwork()
+        // 手机卡信号强度：每 15s 读一次推给眼镜（home 电量下方信号柱）
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            while (true) {
+                if (glassesConnected) link.sendSignal(cellSignalLevel(ctx))
+                kotlinx.coroutines.delay(15000)
+            }
+        }
         load()
         refreshBonded()
         // 内外网选路：不再轮询探活，改成每条消息发送前探一次（结果 10 分钟内复用），见 basesFor()
@@ -548,6 +861,13 @@ class AppState(private val ctx: Context) {
         punctDisabled = Prefs.punctDisabled(ctx)
         // 人脸识别模型：不自动下载，只读当前状态
         faceReady = ModelDownloader.faceReady(ctx)
+        // 已配对网盘（飞书）
+        Prefs.readNetdisk(ctx)?.let { (id, sec, at) ->
+            netdiskAt = at
+            netdiskId = id
+            netdiskSecret = sec
+            netdiskFolder = Prefs.readNetdiskFolder(ctx)
+        }
         // 人脸库：人数 + 上次同步时间 / revision
         faceCount = db.faceCount()
         val (syncAt, syncRev) = Prefs.faceSync(ctx)
@@ -574,7 +894,7 @@ class AppState(private val ctx: Context) {
                 }
                 if (dev != null) {
                     pendingAddress = glassesAddr
-                    link.connect(dev, token, active?.label ?: "")
+                    link.connect(dev, token, active?.label ?: "", active?.model ?: "")
                 }
             }
         }
@@ -587,7 +907,7 @@ class AppState(private val ctx: Context) {
             }
             if (dev != null) {
                 pendingAddress = addr
-                link.connect(dev, tok, active?.label ?: "")
+                link.connect(dev, tok, active?.label ?: "", active?.model ?: "")
             }
         }
     }
@@ -603,6 +923,7 @@ class AppState(private val ctx: Context) {
         agents = db.agents()
         active = agents.firstOrNull { it.active } ?: agents.firstOrNull()
         cacheBytes = db.allBytes()
+        unknownFaceCount = db.unknownFaceCount()
         val a = active
         if (a == null) {
             sessions = emptyList()
@@ -753,6 +1074,38 @@ class AppState(private val ctx: Context) {
         if (id == active?.id) syncAgentToGlasses()
     }
 
+    /** 这个智能体的模型清单（内网优先、外网兜底，第一个成功的为准）。 */
+    suspend fun modelOptionsOf(a: Agent): List<String> {
+        var last: Throwable = java.io.IOException("err.net.noEndpoint")
+        for (b in basesFor(a)) {
+            if (b.isBlank()) continue
+            try {
+                return Net.modelOptions(b, a.key)
+            } catch (e: Throwable) {
+                last = e
+            }
+        }
+        throw last
+    }
+
+    /** 把当前激活智能体的模型清单与当前所选推给眼镜（首页「当前使用模型」/ 设置页「当前模型」）。 */
+    private fun pushModelList() {
+        val a = active ?: return
+        if (!glassesConnected) return
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val list = try { modelOptionsOf(a) } catch (_: Throwable) { emptyList() }
+            if (active?.id == a.id) link.sendModels(list, active?.model ?: "")
+        }
+    }
+
+    /** 设置某个智能体的模型（空串 = 智能体默认）。 */
+    fun setAgentModel(id: String, model: String) {
+        db.setAgentModel(id, model)
+        agents = db.agents()
+        active = agents.firstOrNull { it.active }
+        pushModelList()
+    }
+
     /** 删除 agent（连同会话与消息）。 */
     fun deleteAgent(id: String) {
         val ids = db.imageIdsOfAgent(id)
@@ -786,7 +1139,7 @@ class AppState(private val ctx: Context) {
         try {
             link.connect(
                 android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr),
-                glassesToken, active?.label ?: "",
+                glassesToken, active?.label ?: "", active?.model ?: "",
             )
         } catch (_: Throwable) {}
     }
@@ -1067,6 +1420,32 @@ class AppState(private val ctx: Context) {
         }
     }
 
+    /** 放弃一条未入库的人脸消息：删消息、删图、同步删眼镜端那一行。 */
+    fun discardFaceMessage(msg: Msg) {
+        db.deleteMessage(msg.id)
+        FaceRecognizer.deleteFiles(ctx, listOf(msg.id))
+        if (glassesConnected) link.sendDelMsg(listOf(msg.id))
+        sessionId?.let { messages = db.messages(it); steps = db.steps(it) }
+        refreshSessions()
+        unknownFaceCount = db.unknownFaceCount()
+    }
+
+    /** 清空全部未标识人脸消息（face.unknown）；同步删眼镜端行。 */
+    fun clearUnknownFaces() {
+        val ids = db.unknownFaceIds()
+        if (ids.isEmpty()) {
+            toast = t("face.unknownNone", lang)
+            return
+        }
+        ids.forEach { db.deleteMessage(it) }
+        FaceRecognizer.deleteFiles(ctx, ids)
+        if (glassesConnected) link.sendDelMsg(ids)
+        sessionId?.let { messages = db.messages(it); steps = db.steps(it) }
+        refreshSessions()
+        unknownFaceCount = db.unknownFaceCount()
+        toast = String.format(Locale.getDefault(), t("face.unknownCleared", lang), ids.size)
+    }
+
     /* ---------- 人脸库同步（手机 → 让 agent 起临时服务 → 局域网 HTTP 换库） ---------- */
 
     /**
@@ -1087,7 +1466,7 @@ class AppState(private val ctx: Context) {
                     throw IllegalStateException("lan unreachable")
                 }
                 // 指令文本是协议词（电脑端 lingjindu skill 认它），不随界面语言变
-                val reply = Net.chat(base, a.key, "", java.util.UUID.randomUUID().toString(), "开始人脸库同步")
+                val reply = Net.chat(base, a.key, a.model, java.util.UUID.randomUUID().toString(), "开始人脸库同步")
                 android.util.Log.i("lingjindu", "sync reply: " + reply.text.take(200))
                 val hp = parseSyncReady(reply.text)
                     ?: run {
@@ -1188,12 +1567,83 @@ class AppState(private val ctx: Context) {
     }
 
 
+    /** [媒体] 标记（agent → 手机，飞书云盘中转）：[媒体] video|name|feishu:<token>[|thumb|feishu:<t>] */
+    private val mediaMarkers = Regex("""\[媒体\]\s*(video|image|audio)\|([^|\n]+)\|feishu:([A-Za-z0-9]+)(?:\|\s*thumb\|\s*feishu:([A-Za-z0-9]+))?""")
+
+    /** 下载一条媒体（阻塞 IO）：落本地文件 + 落库 + 给眼镜推缩略图 + 删云盘中转文件。 */
+    private fun downloadMedia(msgId: Long, kind: String, name: String, token: String, thumbToken: String) {
+        val tok = netdiskToken.ifBlank { Netdisk.token(netdiskId, netdiskSecret).also { netdiskToken = it } }
+        val dir = FaceRecognizer.imgDir(ctx)
+        var total = 0L
+        when (kind) {
+            "image" -> {
+                val bytes = Netdisk.download(tok, token)
+                val f = FaceRecognizer.imgFile(ctx, msgId)
+                f.writeBytes(bytes)
+                total = bytes.size.toLong()
+                db.setMessageImage(msgId, f.absolutePath, total)
+                db.setMessageMedia(msgId, "image", "")
+                sendMediaThumbToGlasses(msgId, f, "")
+            }
+            "video" -> {
+                val ext = name.substringAfterLast('.', "mp4").lowercase(Locale.ROOT).take(6).ifBlank { "mp4" }
+                val vf = java.io.File(dir, "v${msgId}.$ext")
+                val vb = Netdisk.download(tok, token)
+                vf.writeBytes(vb)
+                total += vb.size
+                if (thumbToken.isNotBlank()) {
+                    val tb = Netdisk.download(tok, thumbToken)
+                    val tf = FaceRecognizer.imgFile(ctx, msgId)
+                    tf.writeBytes(tb)
+                    total += tb.size
+                    db.setMessageImage(msgId, tf.absolutePath, total)
+                    sendMediaThumbToGlasses(msgId, tf, "video")
+                } else {
+                    db.setMessageImage(msgId, "", total)
+                }
+                db.setMessageMedia(msgId, "video", vf.absolutePath)
+            }
+            "audio" -> {
+                val ext = name.substringAfterLast('.', "mp3").lowercase(Locale.ROOT).take(6).ifBlank { "mp3" }
+                val af = java.io.File(dir, "v${msgId}.$ext")
+                val ab = Netdisk.download(tok, token)
+                af.writeBytes(ab)
+                total += ab.size
+                db.setMessageImage(msgId, "", total)
+                db.setMessageMedia(msgId, "audio", af.absolutePath)
+            }
+        }
+        try { Netdisk.deleteFile(tok, token) } catch (_: Throwable) {}
+        if (thumbToken.isNotBlank()) try { Netdisk.deleteFile(tok, thumbToken) } catch (_: Throwable) {}
+    }
+
+    private fun sendMediaThumbToGlasses(msgId: Long, imgFile: java.io.File, kind: String) {
+        val bmp = android.graphics.BitmapFactory.decodeFile(imgFile.absolutePath) ?: return
+        val th = FaceRecognizer.makeGlassesThumb(bmp, FaceRecognizer.thumbFile(ctx, msgId))
+        if (glassesConnected && th.isNotEmpty()) {
+            link.sendImage(
+                msgId, System.currentTimeMillis(),
+                android.util.Base64.encodeToString(th, android.util.Base64.NO_WRAP), kind,
+            )
+        }
+    }
+
+    /** 给眼镜推用户发的图片消息缩略图（白底 alpha=亮度的 PNG base64） */
+    private fun pushImageMsgToGlasses(msgId: Long, ts: Long, imgPath: String) {
+        val bmp = android.graphics.BitmapFactory.decodeFile(imgPath) ?: return
+        val th = FaceRecognizer.makeGlassesThumb(bmp, FaceRecognizer.thumbFile(ctx, msgId))
+        bmp.recycle()
+        if (glassesConnected && th.isNotEmpty()) {
+            link.sendImage(msgId, ts, android.util.Base64.encodeToString(th, android.util.Base64.NO_WRAP), "image")
+        }
+    }
+
     /**
      * 发一条用户消息并取回复。
      * onUserMsg 在用户消息落库后立刻回调（带 id 与时间戳），眼镜端靠它把"我说的"先回屏。
      * 返回 agent 回复的消息 id；0 = 这条被丢弃（被后一条指令停掉了）。
      */
-    suspend fun send(text: String, onUserMsg: ((Long, Long) -> Unit)? = null): Long {
+    suspend fun send(text: String, imageParts: List<String> = emptyList(), displayText: String = "", imageFiles: List<String> = emptyList(), attachFiles: List<Pair<String, String>> = emptyList(), onUserMsg: ((Long, Long) -> Unit)? = null): Long {
         val a = active ?: run { toast = t("voice.noAgent", lang); return 0L }
         var sid = sessionId
         if (sid == null) {
@@ -1203,8 +1653,46 @@ class AppState(private val ctx: Context) {
             newSessionPending = false      // 新会话已建成
         }
         val userTs = System.currentTimeMillis()
-        val userId = db.addMessage(sid, "user", text, userTs)
+        // 有附件时 content 只存用户打的字（可空），附件清单进 attach 列（气泡预览用）
+        val msgContent = if (displayText.isNotBlank()) displayText
+            else if (attachFiles.isNotEmpty()) ""
+            else text
+        val userId = db.addMessage(sid, "user", msgContent, userTs)
+        if (attachFiles.isNotEmpty()) {
+            // 文件（含视频等非图片附件）留一份本地副本到 filesDir/face_img/a<msgId>_<i>_<原名>，供点开查看/删除会话时清理
+            val arr = org.json.JSONArray()
+            var total = 0L
+            attachFiles.forEachIndexed { i, (name, srcPath) ->
+                try {
+                    val src = java.io.File(srcPath)
+                    if (src.exists()) {
+                        val dst = java.io.File(FaceRecognizer.imgDir(ctx), "a${userId}_${i}_$name")
+                        src.copyTo(dst, overwrite = true)
+                        total += dst.length()
+                        arr.put(org.json.JSONObject().put("n", name).put("p", dst.absolutePath).put("b", dst.length()))
+                    }
+                } catch (_: Throwable) {}
+            }
+            if (arr.length() > 0) db.setMessageAttach(userId, arr.toString(), total)
+        }
+        var pushedImg = ""
+        if (imageFiles.isNotEmpty()) {
+            try {
+                val src = java.io.File(imageFiles.first())
+                if (src.exists()) {
+                    val dst = FaceRecognizer.imgFile(ctx, userId)
+                    src.copyTo(dst, overwrite = true)
+                    db.setMessageImage(userId, dst.absolutePath, dst.length())
+                    pushedImg = dst.absolutePath
+                }
+            } catch (_: Throwable) {}
+        }
         onUserMsg?.invoke(userId, userTs)
+        // 手机打字/选附件发的：实时推到眼镜 chat（图片推缩略图，非图片文件推图标+文件名行）
+        if (glassesConnected && onUserMsg == null) {
+            link.sendMine(msgContent, 0, userId, userTs, attachFiles.map { it.first })
+            if (pushedImg.isNotBlank()) pushImageMsgToGlasses(userId, userTs, pushedImg)
+        }
         messages = db.messages(sid)
         steps = db.steps(sid)
         streamText = ""
@@ -1227,8 +1715,8 @@ class AppState(private val ctx: Context) {
             for (b in basesFor(a)) {
                 if (b.isBlank()) continue
                 try {
-                    // model 传空 = 用 profile 默认模型。传 agent 名会被上游网关判 model not authorized（403）
-                    started = b to Net.runStart(b, a.key, "", sid, text)
+                    // model = 该智能体指定的模型（空 = 智能体默认，不传字段）。传 agent 名会被上游判 403
+                    started = b to Net.runStart(b, a.key, a.model, sid, text, imageParts)
                     break
                 } catch (e: Throwable) {
                     // 这个地址不行 → 试下一个
@@ -1237,7 +1725,7 @@ class AppState(private val ctx: Context) {
             if (started == null) {
                 // runs 走不通 → 退回老的 chat/completions，功能不丢
                 if (gen == sendGen) ui { link.sendProgress("thinking") }
-                val reply = Net.chatAny(basesFor(a), a.key, "", sid, text)
+                val reply = Net.chatAny(basesFor(a), a.key, a.model, sid, text)
                 replyId = db.addMessage(sid, "assistant", reply.text)
                 if (gen == sendGen) updateCtx(sid, reply.promptTokens)
             } else {
@@ -1325,9 +1813,31 @@ class AppState(private val ctx: Context) {
                         },
                     )
                     if (!r.cancelled) {
-                        replyId = db.addMessage(sid, "assistant", r.text)
+                        val markers = mediaMarkers.findAll(r.text).toList()
+                        val clean = if (markers.isNotEmpty() && netdiskReady)
+                            mediaMarkers.replace(r.text, "").replace(Regex("\n{3,}"), "\n\n").trim()
+                        else r.text
+                        replyId = db.addMessage(sid, "assistant", clean)
                         db.linkSteps(run.runId, replyId)
                         if (gen == sendGen) updateCtx(sid, r.promptTokens)
+                        if (markers.isNotEmpty() && netdiskReady) {
+                            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                markers.forEach { m ->
+                                    try {
+                                        downloadMedia(
+                                            replyId, m.groupValues[1], m.groupValues[2].trim(),
+                                            m.groupValues[3], m.groupValues[4],
+                                        )
+                                    } catch (e: Throwable) {
+                                        android.util.Log.w("lingjindu", "media dl failed: $e")
+                                    }
+                                }
+                            }
+                            if (gen == sendGen) ui {
+                                if (sessionId == sid) messages = db.messages(sid)
+                                refreshSessions()
+                            }
+                        }
                     }
                 } finally {
                     closeThinking()
@@ -1359,6 +1869,11 @@ class AppState(private val ctx: Context) {
                     steps = db.steps(sid)
                 }
                 refreshSessions()
+                // 手机发起的那一轮：回复也实时推给眼镜，否则眼镜 chat 只多一条问题没有回答
+                if (glassesConnected && onUserMsg == null && replyId > 0) {
+                    val reply = (if (sessionId == sid) messages else db.messages(sid)).firstOrNull { it.id == replyId }
+                    if (reply != null) link.sendText(reply.content, 0, reply.id, reply.ts, ctxTokens)
+                }
             }
         }
         return replyId
@@ -1434,7 +1949,8 @@ class AppState(private val ctx: Context) {
             }
             val model = models.firstOrNull() ?: return t("scan.badKey", lang)
             val intro = try {
-                Net.chat(base, key, model, null, t("scan.prompt", lang)).text.trim()
+                // 这个 agent 之前指定过模型就沿用它（空 = 智能体默认）；不传 agent 名当 model
+                Net.chat(base, key, old?.model.orEmpty(), null, t("scan.prompt", lang)).text.trim()
             } catch (e: Throwable) {
                 return t("scan.introFail", lang)
             }
@@ -1445,7 +1961,7 @@ class AppState(private val ctx: Context) {
             val agent = Agent(
                 id = old?.id ?: newId(), name = model, base = base, key = key, intro = intro,
                 baseLan = lanBase, baseWan = wanBase,
-                alias = old?.alias ?: "", note = old?.note ?: "",
+                alias = old?.alias ?: "", note = old?.note ?: "", model = old?.model ?: "",
             )
             db.saveAgent(agent)
             if (old == null) {
@@ -1481,6 +1997,8 @@ fun App(state: AppState) {
     val scope = rememberCoroutineScope()
     // 扫到已注册的 agent 时待确认覆盖的事项：(配对码原文, 显示名)；null = 没弹框
     var overwriteFor by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // 切到其它页：文字输入面板收起（草稿已在 closeComposer 里落盘）
+    LaunchedEffect(state.page) { if (state.page != Page.Chat) state.closeComposer() }
     BoxWithConstraints(Modifier.fillMaxSize().background(p.bg)) {
         val uVal = maxWidth.value / 390f
         CompositionLocalProvider(LocalU provides uVal) {
@@ -1499,7 +2017,16 @@ fun App(state: AppState) {
                 }
                 // 声明顺序 = 绘制顺序：遮罩在 nav 之上、tab 条之下
                 if (state.listening) VoiceOverlay(state)
-                TabBar(state, scope, navPad, Modifier.align(Alignment.BottomCenter))
+                // 文字输入面板外点任意处 → 收起（透明遮罩，画在 tab 条之下；tab 条自己会关面板）
+                if (state.composerOpen) {
+                    Box(
+                        Modifier.fillMaxSize().clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { state.closeComposer() },
+                    )
+                }
+                TabBar(state, scope, Modifier.align(Alignment.BottomCenter))
                 // 待确认对话框画在 tab 条之上：遮罩盖住一切，只留对话框可点
                 if (state.confirming) ConfirmDialog(state, scope)
                 SessionDrawer(state, statusPad)
@@ -1510,6 +2037,9 @@ fun App(state: AppState) {
                         if (dup != null) overwriteFor = text to dup.label
                         else scope.launch { state.toast = state.pair(text) }
                     }
+                }
+                if (state.netdiskScan) {
+                    ScanOverlay(state, onQr = { text -> state.attachNetdisk(text) }, onClose = { state.netdiskScan = false })
                 }
                 overwriteFor?.let { (raw, label) ->
                     ConfirmDialogBox(
@@ -1538,6 +2068,13 @@ fun App(state: AppState) {
 @Composable
 private fun NavBar(state: AppState, statusPad: Dp) {
     val p = LocalPalette.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    var agentMenu by remember { mutableStateOf(false) }
+    var modelPick by remember { mutableStateOf<Agent?>(null) }
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelLoading by remember { mutableStateOf(false) }
+    var modelFailed by remember { mutableStateOf(false) }
     val title = when (state.page) {
         // chat 页左上角直接显示当前激活的智能体（别名优先）
         Page.Chat -> state.active?.displayName?.takeIf { it.isNotBlank() }
@@ -1553,23 +2090,116 @@ private fun NavBar(state: AppState, statusPad: Dp) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, color = p.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                if (state.page == Page.Chat && state.active != null) {
+                    Box {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(6.u())).clickable { agentMenu = true },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Ic.swap, contentDescription = t("nav.switchAgent", state.lang),
+                                tint = p.accent, modifier = Modifier.size(18.u()),
+                            )
+                            Spacer(Modifier.width(4.u()))
+                            Text(
+                                title, color = p.accent, fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (agentMenu) {
+                            Popup(
+                                offset = with(density) { IntOffset(0, 26.u().roundToPx()) },
+                                onDismissRequest = { agentMenu = false },
+                                properties = PopupProperties(focusable = true),
+                            ) {
+                                Column(
+                                    Modifier.width(210.u()).heightIn(max = 320.u())
+                                        .verticalScroll(rememberScrollState())
+                                        .shadow(6.u(), RoundedCornerShape(10.u()))
+                                        .clip(RoundedCornerShape(10.u())).background(p.surface)
+                                        .padding(vertical = 4.u()),
+                                ) {
+                                    state.agents.forEach { a ->
+                                        Row(
+                                            Modifier.fillMaxWidth().clickable {
+                                                agentMenu = false
+                                                if (a.id != state.active?.id) state.activateAgent(a.id)
+                                            }.padding(horizontal = 14.u(), vertical = 11.u()),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                a.displayName,
+                                                color = if (a.id == state.active?.id) p.accent else p.text,
+                                                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (a.id == state.active?.id) {
+                                                Text(t("agent.active", state.lang), color = p.muted, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(title, color = p.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                }
                 Spacer(Modifier.height(10.u()))
                 // 品牌短杠在标题「下方」（原型的 h1::after），放上面会像一条卡的假滚动条
                 Box(Modifier.width(22.u()).height(3.u()).clip(RoundedCornerShape(2.u())).background(p.accent))
             }
-            // 通讯中动画 + 上下文 token（右侧按钮左边）
+            // 右侧：模型 / 上下文 token 两行（ctx 同款小图小字），都右对齐、相对 nav 栏上下居中
             if (state.page == Page.Chat && state.active != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.sending) {
-                        SendingRing()
-                        Spacer(Modifier.width(4.u()))
-                        Text(t("chat.sending", state.lang), color = p.muted, fontSize = 11.sp, maxLines = 1)
+                val ac = state.active!!
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(6.u())).clickable {
+                            modelPick = ac
+                            models = emptyList()
+                            modelFailed = false
+                            modelLoading = true
+                            scope.launch {
+                                try {
+                                    val list = state.modelOptionsOf(ac)
+                                    models = list
+                                    modelFailed = list.isEmpty()
+                                } catch (_: Throwable) {
+                                    modelFailed = true
+                                }
+                                modelLoading = false
+                            }
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Ic.model, contentDescription = t("chat.model", state.lang),
+                            tint = p.accent, modifier = Modifier.size(13.u()),
+                        )
+                        Spacer(Modifier.width(3.u()))
+                        Text(
+                            ac.model.ifBlank { t("model.agentDefault", state.lang) },
+                            color = p.accent, fontSize = 11.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.u()),
+                        )
+                        Spacer(Modifier.width(2.u()))
+                        Icon(
+                            Ic.arrowDown, contentDescription = null,
+                            tint = p.accent, modifier = Modifier.size(12.u()),
+                        )
                     }
-                    // 当前会话上下文 token；空会话不显示
-                    if (state.ctxTokens > 0) {
-                        Spacer(Modifier.width(8.u()))
-                        Stat(Ic.ctx, t("chat.ctx", state.lang), fmtCtx(state.ctxTokens), 11.sp)
+                    Spacer(Modifier.height(2.u()))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.sending) {
+                            SendingRing()
+                            Spacer(Modifier.width(4.u()))
+                            Text(t("chat.sending", state.lang), color = p.muted, fontSize = 11.sp, maxLines = 1)
+                        }
+                        // 当前会话上下文 token；空会话不显示
+                        if (state.ctxTokens > 0) {
+                            Spacer(Modifier.width(8.u()))
+                            Stat(Ic.ctx, t("chat.ctx", state.lang), fmtCtx(state.ctxTokens), 11.sp)
+                        }
                     }
                 }
                 Spacer(Modifier.width(12.u()))
@@ -1583,6 +2213,16 @@ private fun NavBar(state: AppState, statusPad: Dp) {
                 }
             }
         }
+    }
+    modelPick?.let { a ->
+        ModelPickerDialog(
+            a = a, models = models, loading = modelLoading, failed = modelFailed, lang = state.lang,
+            onDismiss = { modelPick = null },
+            onPick = { m ->
+                state.setAgentModel(a.id, m)
+                modelPick = null
+            },
+        )
     }
 }
 
@@ -1620,7 +2260,7 @@ private fun NavButton(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
 }
 
 @Composable
-private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier: Modifier = Modifier) {
+private fun TabBar(state: AppState, scope: CoroutineScope, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
     val recorder = remember { WavRecorder() }
@@ -1647,7 +2287,14 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
 
     // 识别入口：模型下载 / 来源选择（眼镜 · 相机 · 相册）
     var faceMenu by remember { mutableStateOf(false) }
+    // 弹出/收起动画：菜单关闭后要等退出动画播完才卸载 Popup，所以多一份“过渡状态”
+    val faceMenuState = remember { MutableTransitionState(false) }
+    faceMenuState.targetState = faceMenu
     var faceAsk by remember { mutableStateOf(false) }
+    /** nav 识别按钮在窗口里的位置（弹出菜单的「眼镜」要正好盖住它） */
+    var faceAt by remember { mutableStateOf(Rect.Zero) }
+    /** nav 这一整条的窗口原点（Popup 的 offset 相对父布局，不是窗口） */
+    var navAt by remember { mutableStateOf(Offset.Zero) }
     val camTmp = remember { java.io.File(ctx.cacheDir, "face_cam.jpg") }
     val camLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok && camTmp.length() > 0) state.addFaceImageFile(camTmp)
@@ -1655,31 +2302,139 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) state.addFaceImageUri(uri)
     }
+    // 附件按钮排的 launcher：相册多选 / 拍照 / 文件多选
+    val attPickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        state.addAttachmentImages(uris)
+    }
+    val attCamTmp = remember { java.io.File(ctx.cacheDir, "att_cam.jpg") }
+    val attTakePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) state.addAttachmentImageFile(attCamTmp)
+    }
+    val attPickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        state.addAttachmentFiles(uris)
+    }
     LaunchedEffect(state.faceReady) { if (state.faceReady && faceAsk) faceAsk = false }
 
-    Box(modifier.fillMaxWidth().padding(bottom = 30.u() + navPad).height(60.u())) {
-        Row(
-            Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.u()).height(40.u())
-                .shadow(3.u(), RoundedCornerShape(10.u()))
-                .clip(RoundedCornerShape(10.u())).background(p.surface)
-                .padding(horizontal = 22.u()),
-            verticalAlignment = Alignment.CenterVertically,
+    // 文字输入面板：激活时直接铺满底部（左右下不留边距、圆钮也在面板内），无开关动画
+    val inputH = u(6 * 14 * 1.45f) + 24.u()   // 固定 6 行高 + 上下 12u 内边距
+    val composerGap = 10.u()                   // 输入框底 → 圆钮顶
+    val composerPad = 12.u()                   // 面板顶 → 输入框顶
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(state.composerOpen) { if (!state.composerOpen) focusManager.clearFocus() }
+    // 底部安全区：用 navigationBars ∪ ime 的并集 inset 统一处理（键盘弹起只按键盘高度抬，不再叠导航条 inset）
+    Box(
+        modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .then(
+                if (state.composerOpen) Modifier
+                else Modifier.padding(bottom = 30.u()).height(60.u()),
+            ).onGloballyPositioned { navAt = it.positionInWindow() },
+    ) {
+        // 关闭态 = 悬浮条（左右留 30u / 高 40u）；激活态 = 全宽贴底面板（顶部圆角，底部留 40u + navPad）
+        val barShape = if (state.composerOpen) RoundedCornerShape(topStart = 16.u(), topEnd = 16.u())
+                       else RoundedCornerShape(10.u())
+        Column(
+            Modifier
+                .align(if (state.composerOpen) Alignment.BottomCenter else Alignment.Center)
+                .fillMaxWidth()
+                .then(if (state.composerOpen) Modifier else Modifier.padding(horizontal = 30.u()).height(40.u()))
+                .shadow(3.u(), barShape)
+                .clip(barShape).background(p.surface)
+                .then(if (state.composerOpen) Modifier.padding(bottom = 20.u()) else Modifier),
         ) {
-            TabIcon(Ic.agent, t("tab.agent", state.lang), state.page == Page.Agent) { state.page = Page.Agent }
-            Spacer(Modifier.width(4.u()))
-            // 占位图标（蒋老师要求：随便填一个，点击无功能）
-            TabIcon(Ic.placeholder, t("tab.placeholder", state.lang), false) {}
-            Spacer(Modifier.weight(1f))
-            TabIcon(Ic.face, t("tab.face", state.lang), false) {
-                if (!state.faceReady) faceAsk = true else faceMenu = true
+            if (state.composerOpen) {
+                Spacer(Modifier.height(composerPad))
+                if (state.attachments.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().padding(bottom = 8.u())) {
+                        state.attachments.forEach { a ->
+                            AttachmentRow(a, state.lang) { state.removeAttachment(a.key) }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.u()).padding(bottom = 8.u())
+                        .height(32.u()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AttachBtn(Ic.gallery, t("att.image", state.lang)) {
+                        attPickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    Spacer(Modifier.width(8.u()))
+                    AttachBtn(Ic.camera, t("att.camera", state.lang)) {
+                        try {
+                            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", attCamTmp)
+                            attTakePhoto.launch(uri)
+                        } catch (_: Throwable) {}
+                    }
+                    if (state.netdiskReady) {
+                        Spacer(Modifier.width(8.u()))
+                        AttachBtn(Ic.attach, t("att.file", state.lang)) {
+                            attPickFiles.launch(arrayOf("*/*"))
+                        }
+                    }
+                }
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.u()).height(inputH)
+                        .clip(RoundedCornerShape(12.u())).background(p.control),
+                ) {
+                    if (state.chatDraft.isEmpty()) {
+                        Text(
+                            t("chat.inputPlaceholder", state.lang), color = p.muted,
+                            fontSize = 14.sp, lineHeight = 20.3.sp,
+                            modifier = Modifier.padding(horizontal = 14.u(), vertical = 12.u()),
+                        )
+                    }
+                    val fr = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+                    BasicTextField(
+                        value = state.chatDraft,
+                        onValueChange = { state.setDraft(it) },
+                        textStyle = TextStyle(color = p.text, fontSize = 14.sp, lineHeight = 20.3.sp),
+                        cursorBrush = SolidColor(p.accent),
+                        maxLines = 6,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { state.sendDraft(scope) }),
+                        modifier = Modifier.fillMaxSize()
+                            .padding(horizontal = 14.u(), vertical = 12.u())
+                            .focusRequester(fr),
+                    )
+                }
+                Spacer(Modifier.height(composerGap))
             }
-            Spacer(Modifier.width(4.u()))
-            TabIcon(Ic.settings, t("tab.setting", state.lang), state.page == Page.Settings) {
-                state.page = Page.Settings
+            Row(
+                Modifier.fillMaxWidth().height(if (state.composerOpen) 60.u() else 40.u())
+                    .padding(horizontal = 22.u()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TabIcon(Ic.agent, t("tab.agent", state.lang), state.page == Page.Agent) {
+                    state.closeComposer()
+                    state.page = Page.Agent
+                }
+                Spacer(Modifier.width(4.u()))
+                // 占位图标（蒋老师要求：随便填一个，点击无功能；面板开着时只收起面板）
+                TabIcon(Ic.placeholder, t("tab.placeholder", state.lang), false) { state.closeComposer() }
+                Spacer(Modifier.weight(1f))
+                // 包一层 Box：量出识别按钮的窗口坐标，供弹出菜单对齐（「眼镜」按钮盖住它）
+                Box(Modifier.onGloballyPositioned { faceAt = it.boundsInWindow() }) {
+                    TabIcon(Ic.face, t("tab.face", state.lang), false) {
+                        if (state.composerOpen) state.closeComposer()
+                        else if (!state.faceReady) faceAsk = true else faceMenu = true
+                    }
+                }
+                Spacer(Modifier.width(4.u()))
+                TabIcon(Ic.settings, t("tab.setting", state.lang), state.page == Page.Settings) {
+                    state.closeComposer()
+                    state.page = Page.Settings
+                }
             }
         }
 
-        Box(Modifier.align(Alignment.Center).size(60.u()), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.align(Alignment.BottomCenter)
+                .then(if (state.composerOpen) Modifier.padding(bottom = 20.u()) else Modifier)
+                .size(60.u()),
+            contentAlignment = Alignment.Center,
+        ) {
             if (state.listening) {
                 Box(
                     Modifier.size(52.u()).graphicsLayer {
@@ -1691,12 +2446,17 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
             }
             Box(
                 Modifier.size(60.u()).clip(CircleShape)
-                    // 按钮反馈：上滑变绿（确认）、下滑变红（取消）、否则常态
+                    // 按钮反馈：上滑变绿（确认）、下滑变红（取消）；输入面板展开时空文本=暗色禁用
                     .background(
                         when (state.dragMode) {
                             VoiceDrag.Up -> p.accent2
                             VoiceDrag.Down -> p.accent
-                            VoiceDrag.None -> if (state.page == Page.Chat) p.accentStrong else p.accent
+                            VoiceDrag.None -> when {
+                                state.composerOpen && state.chatDraft.isBlank() -> p.accentOff
+                                state.composerOpen -> p.accentStrong
+                                state.page == Page.Chat -> p.accentStrong
+                                else -> p.accent
+                            }
                         },
                     )
                     .graphicsLayer {
@@ -1705,7 +2465,7 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
                         scaleX = s
                         scaleY = s
                     }
-                    .pointerInput(state.page, state.active, state.lang, state.confirming) {
+                    .pointerInput(state.page, state.active, state.lang, state.confirming, state.composerOpen) {
                         // 手势自己处理：detectTapGestures 拿不到拖动位移，分不出上滑/下滑。
                         // 必须用 awaitEachGesture 循环手势：pointerInput 的块一旦返回，
                         // Compose 就注销这个手势处理器 → 之后中心按钮永不再响应。
@@ -1713,11 +2473,12 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var armed = false
                             var moved = 0f          // 累计纵向位移（正 = 下滑，负 = 上滑）
-                            // 模型没下完 → 语音功能不可用（agent 功能门禁）
+                            // 模型没下完 → 语音功能不可用（agent 功能门禁）；输入面板展开时不录
                             val canListen = state.page == Page.Chat &&
                                 state.active != null &&
                                 state.modelReady &&
-                                !state.confirming   // 确认框打开时不接受新的录音
+                                !state.confirming &&   // 确认框打开时不接受新的录音
+                                !state.composerOpen
                             val timer = scope.launch {
                                 delay(260)
                                 if (!canListen) return@launch
@@ -1751,9 +2512,15 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
                             timer.cancel()
 
                             if (!armed) {
-                                // 没到长按阈值：算点击
+                                // 没到长按阈值：算点击（非 chat 页 → 回 chat；面板开 → 发送；否则展开输入面板）
                                 state.updateDragMode(VoiceDrag.None)
-                                if (released) state.page = Page.Chat
+                                if (released) {
+                                    when {
+                                        state.page != Page.Chat -> state.page = Page.Chat
+                                        state.composerOpen -> state.sendDraft(scope)
+                                        else -> state.openComposer()
+                                    }
+                                }
                                 return@awaitEachGesture
                             }
 
@@ -1807,8 +2574,77 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(if (state.page == Page.Chat) Ic.mic else Ic.chat, contentDescription = t("tab.chat", state.lang), tint = p.onAccent,
-                    modifier = Modifier.size(24.u()))
+                val disabledSend = state.composerOpen && state.chatDraft.isBlank()
+                Icon(
+                    when {
+                        state.composerOpen -> Ic.send
+                        state.page == Page.Chat -> Ic.mic
+                        else -> Ic.chat
+                    },
+                    contentDescription = t(if (state.composerOpen) "chat.send" else "tab.chat", state.lang),
+                    tint = p.onAccent.copy(alpha = if (disabledSend) 0.6f else 1f),
+                    modifier = Modifier.size(24.u()),
+                )
+            }
+        }
+
+        // 模型已下载：图片来源菜单（相机 / 相册 / 眼镜）——橘色圆角面板，只有图标。
+        // 放在 nav 这个 Box 里，Popup 的 offset 才以它（navAt）为原点：
+        // 最下面「眼镜」按钮正好盖住 nav 的识别按钮（手指不用动，再点一下就是眼镜拍照）。
+        if (faceMenuState.currentState || faceMenuState.targetState) {
+            val d = LocalDensity.current
+            val w = 60.u()
+            val pad = 6.u()
+            val btn = 44.u()
+            val gap = 4.u()
+            val h = pad * 2 + btn * 3 + gap * 4 + 2.u()   // 两条 1u 分割线也算进总高
+            val wp = with(d) { w.toPx() }
+            val margin = with(d) { 8.u().toPx() }
+            val screenW = with(d) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+            val left = (faceAt.center.x - wp / 2).coerceIn(margin, (screenW - wp - margin).coerceAtLeast(margin))
+            // 最下面那个按钮的中心 = 面板底 - pad - btn/2 → 让它对准识别按钮的中心
+            val top = faceAt.center.y - with(d) { (h - pad - btn / 2).toPx() }
+            Popup(
+                offset = IntOffset((left - navAt.x).roundToInt(), (top - navAt.y).roundToInt()),
+                onDismissRequest = { faceMenu = false },
+                properties = PopupProperties(focusable = true),
+            ) {
+                // 从最下面「眼镜」按钮那一端向上展开（原点在底部中心）
+                val origin = TransformOrigin(0.5f, 1f)
+                AnimatedVisibility(
+                    visibleState = faceMenuState,
+                    enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.85f, transformOrigin = origin),
+                    exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.85f, transformOrigin = origin),
+                ) {
+                    Column(
+                        Modifier.width(w).clip(RoundedCornerShape(14.u())).background(p.accent)
+                            .padding(horizontal = 8.u(), vertical = pad),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                    ) {
+                        FaceMenuIcon(Ic.camera, t("face.pickCamera", state.lang), true) {
+                            faceMenu = false
+                            try {
+                                if (camTmp.exists()) camTmp.delete()
+                                camTmp.createNewFile()
+                                val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", camTmp)
+                                camLauncher.launch(uri)
+                            } catch (t: Throwable) {
+                                state.toast = t("face.cameraFail", state.lang) + (t.message ?: "")
+                            }
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.u()).background(p.onAccent.copy(alpha = 0.28f)))
+                        FaceMenuIcon(Ic.album, t("face.pickGallery", state.lang), true) {
+                            faceMenu = false
+                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.u()).background(p.onAccent.copy(alpha = 0.28f)))
+                        FaceMenuIcon(Ic.glasses, t("face.pickGlasses", state.lang), state.glassesConnected) {
+                            faceMenu = false
+                            state.requestGlassesPhoto()
+                        }
+                    }
+                }
             }
         }
     }
@@ -1875,40 +2711,6 @@ private fun TabBar(state: AppState, scope: CoroutineScope, navPad: Dp, modifier:
         }
     }
 
-    // 模型已下载：选择图片来源（眼镜 / 相机 / 相册）
-    if (faceMenu) {
-        androidx.compose.ui.window.Dialog(onDismissRequest = { faceMenu = false }) {
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface).padding(20.u()),
-            ) {
-                Text(t("face.pickTitle", state.lang), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(12.u()))
-                FaceMenuRow(t("face.pickGlasses", state.lang), enabled = state.glassesConnected) {
-                    faceMenu = false
-                    state.requestGlassesPhoto()
-                }
-                FaceMenuRow(t("face.pickCamera", state.lang), enabled = true) {
-                    faceMenu = false
-                    try {
-                        if (camTmp.exists()) camTmp.delete()
-                        camTmp.createNewFile()
-                        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", camTmp)
-                        camLauncher.launch(uri)
-                    } catch (t: Throwable) {
-                        state.toast = t("face.cameraFail", state.lang) + (t.message ?: "")
-                    }
-                }
-                FaceMenuRow(t("face.pickGallery", state.lang), enabled = true) {
-                    faceMenu = false
-                    galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-                Spacer(Modifier.height(12.u()))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    DialogBtn(t("common.cancel", state.lang), bg = p.control, fg = p.text) { faceMenu = false }
-                }
-            }
-        }
-    }
 }
 
 /** 纵向拖动超过这个距离（px）→ 上滑=待确认 / 下滑=取消。 */
@@ -1931,6 +2733,27 @@ private fun TabIcon(
     Box(Modifier.size(40.u()).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = label, tint = if (active) p.accentText else p.muted,
             modifier = Modifier.size(20.u()))
+    }
+}
+
+/** 图片来源菜单里的图标按钮（只画图标；名字走 contentDescription 供无障碍读）。 */
+@Composable
+private fun FaceMenuIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    available: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Box(
+        Modifier.size(44.u()).clip(RoundedCornerShape(10.u())).clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon, contentDescription = label,
+            tint = p.onAccent.copy(alpha = if (available) 1f else 0.45f),
+            modifier = Modifier.size(24.u()),
+        )
     }
 }
 
@@ -2346,3 +3169,100 @@ object Punctuator {
         }
     }
 }
+
+/** 附件缩略图一行：图片缩略图 / 文件图标 + 文件名 + 大小 + 删除 */
+@Composable
+private fun AttachmentRow(a: AppState.Attachment, lang: Lang, onRemove: () -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.u(), vertical = 3.u()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (a.kind == "image") {
+            val bmp = remember(a.path) { android.graphics.BitmapFactory.decodeFile(a.path) }
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(), contentDescription = a.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(44.u()).clip(RoundedCornerShape(8.u())),
+                )
+            }
+        } else {
+            Text(
+                FileGlyph.of(a.name).toString(), color = p.muted, fontSize = 20.sp,
+                fontFamily = FileGlyph.family, maxLines = 1,
+            )
+        }
+        Spacer(Modifier.width(8.u()))
+        Text(
+            a.name, color = p.text, fontSize = 12.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        Text(fmtSizeShort(a.size), color = p.muted, fontSize = 11.sp)
+        Spacer(Modifier.width(8.u()))
+        Box(
+            Modifier.size(28.u()).clip(CircleShape).clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Ic.close, contentDescription = null, tint = p.muted, modifier = Modifier.size(14.u()))
+        }
+    }
+}
+
+private fun fmtSizeShort(n: Long): String = when {
+    n >= 1024 * 1024 -> String.format(Locale.getDefault(), "%.1fMB", n / 1048576.0)
+    n >= 1024 -> "${n / 1024}KB"
+    else -> "${n}B"
+}
+
+/** 附件按钮（文字输入面板上方一排） */
+@Composable
+private fun AttachBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.height(32.u()).clip(RoundedCornerShape(8.u())).background(p.control)
+            .clickable(onClick = onClick).padding(horizontal = 10.u()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.u()))
+        Spacer(Modifier.width(4.u()))
+        Text(label, color = p.accent, fontSize = 12.sp)
+    }
+}
+
+/** 用户消息 attach 列（JSON 数组 [{"n":文件名,"p":本地副本路径,"b":字节}]）→ [(文件名, 本地副本路径)] */
+internal fun attachItemsFrom(json: String): List<Pair<String, String>> = try {
+    if (json.isBlank()) emptyList() else {
+        val arr = org.json.JSONArray(json)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val n = o.optString("n")
+            if (n.isBlank()) null else n to o.optString("p")
+        }
+    }
+} catch (_: Throwable) { emptyList() }
+
+internal fun attachFilesFrom(json: String): List<String> = attachItemsFrom(json).map { it.first }
+
+/**
+ * 手机卡信号格数（0..4）：取当前激活的数据卡（默认数据订阅）；
+ * 分辨不出当前数据卡时默认卡1（slot 0）。无权限 / 无卡 / 读失败 = 0。
+ */
+private fun cellSignalLevel(ctx: Context): Int = try {
+    if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.READ_PHONE_STATE)
+        != PackageManager.PERMISSION_GRANTED
+    ) 0 else {
+        val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+        val sm = ctx.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as android.telephony.SubscriptionManager
+        var sub = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
+        if (!android.telephony.SubscriptionManager.isValidSubscriptionId(sub)) {
+            val list = sm.activeSubscriptionInfoList.orEmpty()
+            sub = (list.firstOrNull { it.simSlotIndex == 0 } ?: list.firstOrNull())?.subscriptionId
+                ?: android.telephony.SubscriptionManager.getDefaultSubscriptionId()
+        }
+        val t = if (android.telephony.SubscriptionManager.isValidSubscriptionId(sub)) {
+            tm.createForSubscriptionId(sub)
+        } else tm
+        t.signalStrength?.level?.coerceIn(0, 4) ?: 0
+    }
+} catch (_: Throwable) { 0 }

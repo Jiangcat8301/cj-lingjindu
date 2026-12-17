@@ -88,6 +88,12 @@ class MainActivity : ComponentActivity() {
         ) {
             need += Manifest.permission.POST_NOTIFICATIONS
         }
+        // 手机卡信号强度（推给眼镜 home 显示）：未授权时按 0 格显示
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            need += Manifest.permission.READ_PHONE_STATE
+        }
         if (need.isEmpty()) LinkService.start(this)
         else permLauncher.launch(need.toTypedArray())
     }

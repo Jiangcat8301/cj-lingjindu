@@ -28,7 +28,7 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 > "agent connection mode" setting (auto / LAN only / WAN only); the glasses gain **tools** and **face** pages (home taps into chat,
 > swipes back into tools — five pages in total), with the recognition result shown under the chat thumbnail and in home's "last exchange";
 > plus a fix for glasses photos coming out rotated 90° clockwise.
-> Both apps are `versionName` `0.2.0` / `versionCode` 8 (protocol-compatible with v0.1.4, mixable).
+> Current `versionName` / `versionCode`: glasses `0.3.5` / 10, phone `0.4.7` / 12 (protocol-compatible with v0.1.4, mixable; the download table above holds the v0.2.0 release APKs).
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
@@ -62,7 +62,7 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
 | app | home | chat | settings |
 |---|---|---|---|
-| The real view through the lenses | Connection state, current agent, last exchange | What you said right-aligned, what the agent said left-aligned, swipe to page | Start new session / choose session / current agent / auto-stop / keep screen on / pairing |
+| The real view through the lenses | Connection state, current agent, current model, last exchange; on-device battery (bolt while charging) and phone cellular signal bars top right | What you said right-aligned, what the agent said left-aligned, swipe to page; image thumbnails, other files as "format icon + filename" | Start new session / choose session / current agent / current model / auto-stop / keep screen on / pairing |
 
 > The glasses app also has a **tools** page (centred list with pseudo-3D scaling, first tool 「人脸识别或录入」) and a **face** page (static focus frame, no preview; returns to chat after shooting).
 
@@ -76,7 +76,7 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
 | agents | chat | settings |
 |---|---|---|
-| Bound agent, endpoint, API key | Hold the centre button to record and send, swipe up to confirm, swipe down to cancel; "Recognize" takes a glasses photo / camera shot / gallery image to identify faces | Agent connection mode (auto / LAN only / WAN only), display preferences, glasses device and pairing, recognition model download, face library and sync, data cleanup |
+| **Multi-profile**: bound agent, LAN/WAN endpoints, API key, a per-agent LLM choice (long-press to switch / choose model / edit / clear cache / delete) | Tap the centre button to open the bottom **text input panel** (6-line box, auto-saved draft; attachment bar above it: photo / camera / file); hold it to record and send, swipe up to confirm, swipe down to cancel; the top bar switches agents and opens model selection, two rows (current model + context tokens); process steps fold/unfold; message text is selectable; "Recognize" takes a glasses photo / camera shot / gallery image to identify faces; attachment messages show a thumbnail or a "format icon + filename" row, tapping the file opens the local copy in the system app | Agent connection mode (auto / LAN only / WAN only), display preferences, glasses device and pairing, recognition model download, face library and sync, **cloud staging (Feishu QR auth)**, data cleanup |
 
 > Device addresses and the API key have been masked in the screenshots.
 
@@ -156,10 +156,10 @@ Frame = `[4B len][1B type][4B requestId][payload]`, symmetric on both ends (`gla
 
 | type | Direction | Payload |
 |------|------|------|
-| 1 HELLO / 2 HELLO_ACK | phone→glasses / glasses→phone | Handshake: version, device name, pairing token (issued by the glasses on first pairing) |
+| 1 HELLO / 2 HELLO_ACK | phone→glasses / glasses→phone | Handshake: version, device name, pairing token (issued by the glasses on first pairing); HELLO also carries `model` (the active agent's model, empty = agent default) |
 | 3 WAV | glasses→phone | 44-byte WAV header + interleaved ch0/ch1 PCM |
-| 4 TEXT / 5 TEXT_ME | phone→glasses | `{"id":message id,"t":text,"ts":ms}`; TEXT_ME is what you said |
-| 6 HISTORY_REQ / 7 HISTORY | glasses↔phone | Page back through older history (20 per page, cursor = message table auto-increment id) |
+| 4 TEXT / 5 TEXT_ME | phone→glasses | `{"id":message id,"t":text,"ts":ms}`; TEXT_ME is what you said and also carries `files` (non-image attachment file names) |
+| 6 HISTORY_REQ / 7 HISTORY | glasses↔phone | Page back through older history (20 per page, cursor = message table auto-increment id); each row is a 7-tuple (7th = files array) |
 | 8/9 AGENT_LIST | glasses→phone / phone→glasses | The glasses settings page asks "which agents are registered on the phone" |
 | 10 SET_AGENT | glasses→phone | Switch the current agent |
 | 11 UNPAIR | glasses→phone | Cancel pairing; both sides drop the token |
@@ -169,8 +169,13 @@ Frame = `[4B len][1B type][4B requestId][payload]`, symmetric on both ends (`gla
 | 17 PROGRESS | phone→glasses | `{phase}` = thinking / tool / replying / idle (progress phase line) |
 | 18 TAKE_PHOTO | phone→glasses | Asks the glasses to take a silent photo (requestId assigned by the phone) |
 | 19 PHOTO | glasses→phone | The captured JPEG bytes (same requestId) |
-| 20 IMAGE | phone→glasses | `{id, ts, img}` base64 grayscale thumbnail, rendered in the glasses chat |
+| 20 IMAGE | phone→glasses | `{id, ts, img, kind}` base64 grayscale thumbnail, rendered in the glasses chat (kind=video overlays a play triangle) |
 | 21 FACE | phone→glasses | `{id, result}` face recognition result (`face.match\|name` / `face.unknown` / `face.noface` / `face.error\|reason`), attached to the image message; HISTORY rows carry it as the 6th field |
+| 22 MODEL_LIST_REQ | glasses→phone | The glasses "current model" page asks for the active agent's model list |
+| 23 MODEL_LIST | phone→glasses | `{models:[...], current:"..."}` (current empty = agent default) |
+| 24 SET_MODEL | glasses→phone | `{model}` sets the active agent's model (empty = agent default) |
+| 25 DEL_MSG | phone→glasses | `{id}` asks the glasses to drop that message row (thumbnail too); sent when the phone deletes a message or discards an unrecognised face |
+| 26 SIGNAL | phone→glasses | `{level:0..4}` phone cellular signal bars (pushed immediately on connect, then every 15s) |
 
 ---
 
@@ -184,7 +189,7 @@ each device shows up in the other's "bonded devices" list, and only then does Li
 
 ### 2. Install the pairing QR skill into your Hermes Agent
 
-`hermes/skills/lingjindu/` in this repo is that skill (it generates the pairing QR code). Copy the whole directory
+`hermes/skills/lingjindu/` in this repo is that skill (pairing QR, Feishu staging QR `gen-netdisk-qr.py`, attachment pull/upload `netdisk.py`, PC face library `face.py`). Copy the whole directory
 into the target profile's skills directory:
 
 ```
@@ -222,8 +227,7 @@ introduce itself → store it**.
 
 - Scanning an **already registered Agent ID** asks "overwrite?" first; overwriting only refreshes the address, key
   and name — **alias, notes and all history are preserved**.
-- Long-press a card on the "Agents" page to switch the active agent, change the alias, edit the LAN/WAN addresses,
-  or delete it.
+- Long-press a card on the "Agents" page to switch the active agent, **choose its LLM** (the list is fetched live from that agent's api server; per-agent only — there is no global model setting), change the alias / LAN / WAN addresses / notes, clear the session cache, or delete it. Each card shows a `模型 xxxx` line under LAN / WAN.
 - Both addresses are stored: when sending, **LAN first, falling back to WAN**.
 
 ### 5. Install the APK on the glasses and pair
@@ -245,7 +249,7 @@ adb -s <phone> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 - On the phone, "Settings → Glasses device" → pick the glasses → a successful handshake means paired (the **glasses**
   generate a random token on the first handshake and hand it over in the ACK; both sides store it and verify it on
   every later connection).
-- On the glasses, "Settings → item 5" switches by state: **paired → "Clear pairing"**; **not paired → "Choose a
+- On the glasses, "Settings → item 7" switches by state: **paired → "Clear pairing"**; **not paired → "Choose a
   Bluetooth device"** (the glasses act as client and connect to the phone's separate pairing port; the phone accepts
   and then picks up the data channel).
 - The phone app auto-reconnects to the last used device on restart.
@@ -262,16 +266,22 @@ adb -s <phone> install -r phone/app/build/outputs/apk/debug/app-debug.apk
 | **face** | Take a photo and send it to the phone (switches to chat afterwards) | Back to tools | — | — |
 | **settings** | Enter / confirm | Back up one level | Option up | Option down |
 
-The settings page has 6 items: start new session / choose session / current agent / auto-stop / keep screen on / pairing.
+The settings page has 7 items: start new session / choose session / current agent / current model / auto-stop / keep screen on / pairing.
+"当前模型" lists the **active agent's** models (synced from the phone) plus a first "智能体默认" row; picking one sets that agent's model (the same setting as the phone's long-press "Choose LLM"). A selected name that is too long scrolls horizontally to show the whole thing (to the end, hold 2s, scroll again).
+
+- Glasses home top right shows the **on-device battery** (BatteryManager, 15s refresh; a bolt inside while charging) and below it the **phone cellular signal bars** pushed by the phone (4 bars ascending, same 24dp width as the battery); in chat images show thumbnails and other files a "format icon + filename" row.
 
 **Face recognition from the glasses**: swipe back on home → tools → tap 「人脸识别或录入」 → on the face page (static focus frame) tap to shoot → the app switches to chat and waits; the result appears under the thumbnail (a name when matched; a small 「可在手机端录入」 line when not enrolled), and home's "last exchange" shows `人脸识别结果：XXX`.
 
 **Phone side** (five bottom slots: agents / placeholder / centre mic button / recognize / settings):
 
-- The centre button: **press and hold to record**, release to send; **swipe up before releasing** opens a confirm
-  dialog (edit and send); **swipe down before releasing** cancels the input.
-- The "Agents" page manages the agent list; the "Recognize" slot takes a photo (glasses camera / phone camera / gallery) and identifies faces on-device — download the face model first (~16.2MB, GhostFaceNets, ModelScope first); a match against the on-phone face library shows the name under the image, an unknown face shows an "Enroll face" action (name / note stored into the local library).
+- **Tap** the centre button on the chat page to open the bottom **text input panel** (fixed 6-line box, the button becomes a paper plane, full-width flush to the bottom, no open/close animation; tap outside / another tab / send to collapse; draft debounced 500ms and cleared after sending); **press and hold to record**, release to send; **swipe up before releasing** opens a confirm
+  dialog (edit and send); **swipe down before releasing** cancels the input. Long-press recording is disabled while the panel is open.
+- The "Agents" page manages the agent list; the "Recognize" slot opens an orange icon panel (camera / gallery / glasses — the bottom glasses button sits exactly on the nav button, so a second tap without moving the finger shoots with the glasses) and identifies faces on-device — download the face model first (~16.2MB, GhostFaceNets, ModelScope first); a match against the on-phone face library shows the name in a purple chip under the image, an unknown face shows an "Enroll face" action (name / note stored into the local library).
 - The first Settings card is "Agent connection mode" (auto / LAN only / WAN only), followed by theme & language, session timestamp display, glasses device, ASR model, face recognition model (download / delete / sync face library) and data cleanup.
+- **Model selection**: each agent carries its own LLM choice (long-press a card → "Choose LLM", first row "Agent default" = send no model); the chat top bar shows two rows (model icon + model name above sending + context tokens), the model name ellipsised when long. Every outgoing request (chat, face sync, pairing self-intro) sends that agent's `model`; an upstream rejection is reported as an error. The glasses home page and settings page mirror / change the active agent's model.
+- **Attachments and cloud staging**: the attachment bar above the chat composer (photo / camera / file; the file button only appears once Feishu staging is configured under Settings → cloud staging). Sending with attachments uploads them to Feishu Drive first and appends `[附件] <filename>|feishu:<token>` to the message text, which the agent's `lingjindu` skill pulls via `netdisk.py pull`; the phone also keeps a local copy (`filesDir/face_img/a<msgId>_<i>_<original name>`). In chat bubbles images show a thumbnail and other files a "format icon + filename" row; tapping the row opens the local copy in the system app. Deleting a session removes its copies, and copy bytes count toward disk usage.
+- **Agent-returned media**: `[媒体]` markers in replies are parsed → downloaded from Feishu (video also gets a first-frame thumbnail) → stored in the DB → the cloud file is deleted → the thumbnail is pushed to the glasses; video/image bubbles on the phone open the system player / zoom view, audio shows a play button (compiled only, not exercised with real agent-returned media).
 - The face library's **source of truth is the computer**: the phone keeps a local cache. On the same Wi-Fi, tap "Sync face library" in the "face recognition model" card → send 「开始人脸库同步」 to the active agent → the agent starts a temporary HTTP server → the phone uploads its dirty entries and pulls the delta with the API key (revision-ordered, deletions delivered as tombstones). Enrol faces on the PC with the `lingjindu` skill (`hermes/skills/lingjindu/scripts/face.py`).
 - The speech recognition model is **not bundled in the APK**: on first launch it downloads ~233MB from ModelScope (preferred)
   or HuggingFace (fallback) into the app's private directory; voice input stays disabled until it finishes.
@@ -298,8 +308,8 @@ The settings page has 6 items: start new session / choose session / current agen
 | Path | What it is |
 |------|-----------|
 | [`glasses/`](glasses/) | Glasses app: `MainActivity` page state machine, `Temple` gestures, `Recorder` recording + VAD, `Link` Bluetooth server, `SilentPhoto`/`CaptureService` photo capture, `HomeScreen` five logical pages (home/chat/tools/face/settings) |
-| [`phone/`](phone/) | Phone app: `App.kt` full state and actions, `Pages` three-page UI, `Db` SQLite (agent/session/message/step + local face library), `Net` HTTP, `ModelDownloader` model download, `FaceRecognizer` face recognition, `ScanOverlay` scanning |
-| [`hermes/`](hermes/) | The `lingjindu` skill distributed to the Hermes Agent (pairing QR + PC-side face library `face.py` + sync server `sync_server.py`); the repo is the distribution source, the profile directory is the runtime copy |
+| [`phone/`](phone/) | Phone app: `App.kt` full state and actions, `Pages` three-page UI, `Db` SQLite (agent/session/message/step + local face library), `Net` HTTP, `Netdisk` Feishu staging, `FileGlyph` attachment format icons, `ModelDownloader` model download, `FaceRecognizer` face recognition, `ScanOverlay` scanning |
+| [`hermes/`](hermes/) | The `lingjindu` skill distributed to the Hermes Agent (pairing QR + Feishu staging `netdisk.py` / `gen-netdisk-qr.py` + PC-side face library `face.py` + sync server `sync_server.py`); the repo is the distribution source, the profile directory is the runtime copy |
 
 ---
 
@@ -315,7 +325,7 @@ cd phone && env -u ANDROID_HOME ./gradlew :app:assembleDebug
 phone/fetch-deps.sh      # pulls the sherpa-onnx AAR (55MB); the model is downloaded at runtime, not bundled
 ```
 
-- Both apps are currently on `versionName` `0.2.0` (unified at release). **versionCode only ever increases** (both at 8 now), otherwise
+- `versionName`: glasses `0.3.5` / phone `0.4.7` (unified at release). **versionCode only ever increases** (glasses 10 / phone 12 now), otherwise
   `adb install -r` refuses to install as a downgrade.
 - Read the on-screen version from `BuildConfig.VERSION_NAME` — never hardcode the string.
 - The pairing payload format (three-line plain text) is a **two-sided contract**: the skill's generator and the
@@ -343,7 +353,7 @@ to the phone while the glasses app is running — **the glasses app must be in t
 the "glasses as server" architecture.
 
 **Handshake timeout / token mismatch**: the two sides hold different tokens (e.g. the glasses app was reinstalled and
-generated a new one while the phone kept the old) → use the glasses' settings item 5 "Choose a Bluetooth device" to
+generated a new one while the phone kept the old) → use the glasses' settings item 7 "Choose a Bluetooth device" to
 re-pair, no adb needed.
 
 **The glasses record but nothing happens**: recording is only allowed when the phone is connected **and** the phone

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <files-path name="face_img" path="face_img/" />
     <!-- 识别入口的系统相机临时输出文件：cacheDir/face_cam.jpg -->
     <cache-path name="face_cam" path="." />
 </paths>

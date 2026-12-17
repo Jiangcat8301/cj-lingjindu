@@ -11,7 +11,9 @@ import java.io.File
  */
 data class ChatMsg(
     val id: Long, val text: String, val mine: Boolean, val ts: Long = 0L,
-    val img: String = "", val face: String = "",
+    val img: String = "", val face: String = "", val kind: String = "", val dur: Long = 0L,
+    /** 用户消息的非图片附件文件名（chat 页显示「图标 文件名」行） */
+    val files: List<String> = emptyList(),
 )
 
 /**
@@ -31,7 +33,11 @@ object History {
             val arr = JSONArray(raw)
             (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
-                ChatMsg(o.optLong("i"), o.optString("t"), o.optBoolean("m"), o.optLong("ts"), o.optString("g"), o.optString("f"))
+                val fa = o.optJSONArray("fl")
+                ChatMsg(
+                    o.optLong("i"), o.optString("t"), o.optBoolean("m"), o.optLong("ts"), o.optString("g"), o.optString("f"), o.optString("k"), o.optLong("d"),
+                    if (fa != null) (0 until fa.length()).map { fa.optString(it) } else emptyList(),
+                )
             }
         } catch (t: Throwable) {
             emptyList()
@@ -41,9 +47,12 @@ object History {
     fun save(ctx: Context, lines: List<ChatMsg>) {
         val arr = JSONArray()
         lines.takeLast(KEEP).forEach { m ->
+            val fl = JSONArray()
+            m.files.forEach { fl.put(it) }
             arr.put(
                 org.json.JSONObject()
-                    .put("i", m.id).put("t", m.text).put("m", m.mine).put("ts", m.ts).put("g", m.img).put("f", m.face),
+                    .put("i", m.id).put("t", m.text).put("m", m.mine).put("ts", m.ts).put("g", m.img).put("f", m.face).put("k", m.kind).put("d", m.dur)
+                    .put("fl", fl),
             )
         }
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
@@ -65,6 +74,11 @@ object History {
         } catch (t: Throwable) {
             ""
         }
+    }
+
+    fun deleteImage(ctx: Context, name: String) {
+        if (name.isBlank()) return
+        try { imgFile(ctx, name).delete() } catch (_: Throwable) {}
     }
 
     fun clearImages(ctx: Context) {

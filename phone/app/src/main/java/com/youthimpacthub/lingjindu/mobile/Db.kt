@@ -23,6 +23,8 @@ data class Agent(
     val ctxTotal: Int = 0,
     /** 该 agent 占用本地存储的字节数（消息内容字节，含内联图片 data URL 文本） */
     val diskBytes: Long = 0,
+    /** 该智能体指定的模型（空 = 智能体默认，不传 model） */
+    val model: String = "",
 ) {
     /** 显示名：有 alias 用 alias */
     val displayName: String get() = alias.ifBlank { name }
@@ -56,6 +58,12 @@ data class Msg(
     val faceTask: String = "",
     /** 人脸识别结果：tf() 的 key（空 = 还在识别中） */
     val faceResult: String = "",
+    /** 媒体类型：image / video / audio（空 = 普通消息/图片消息） */
+    val mediaKind: String = "",
+    /** 媒体完整文件路径（视频/音频落在这个文件；缩略图在 imgPath） */
+    val mediaPath: String = "",
+    /** 用户消息的附件清单 JSON：[{"k":"image|file","n":文件名}] */
+    val attach: String = "",
 )
 
 /** 过程步骤事件（只有事件与耗时，不存 reasoning 文本/工具参数/结果） */
@@ -102,7 +110,7 @@ const val FACE_MAX_TEMPLATES = 10
  * 会话与智能体落 SQLite（Android 11 = SQLite 3.22：没有 UPSERT / 窗口函数 / STRICT）。
  * 时间显示方式、5 分钟分批复盘是渲染层偏好，存在 DataStore，不进这里。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -112,7 +120,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
                 // 双地址：扫码给的第 1 个 = 内网，第 2 个 = 外网（frp），可空
                 "base_lan TEXT NOT NULL DEFAULT '', base_wan TEXT NOT NULL DEFAULT '', " +
                 // 用户可编辑的显示名与说明
-                "alias TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '')"
+                "alias TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', " +
+                // 该智能体指定的模型（空 = 智能体默认）
+                "model TEXT NOT NULL DEFAULT '')"
         )
         db.execSQL(
             "CREATE TABLE session(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, " +
@@ -124,7 +134,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
             "CREATE TABLE message(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, " +
                 "role TEXT NOT NULL, content TEXT NOT NULL, ts INTEGER NOT NULL, " +
                 "img_path TEXT NOT NULL DEFAULT '', img_bytes INTEGER NOT NULL DEFAULT 0, " +
-                "face_task TEXT NOT NULL DEFAULT '', face_result TEXT NOT NULL DEFAULT '')"
+                "face_task TEXT NOT NULL DEFAULT '', face_result TEXT NOT NULL DEFAULT '', " +
+                "media_kind TEXT NOT NULL DEFAULT '', media_path TEXT NOT NULL DEFAULT '', " +
+                "attach TEXT NOT NULL DEFAULT '', att_bytes INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL("CREATE INDEX idx_message_session ON message(session_id, id)")
         db.execSQL("CREATE INDEX idx_session_agent ON session(agent_id, updated_at DESC)")
@@ -188,6 +200,23 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
             // 2026-12-16：手机本地人脸库（入库 / 识别比对 / 与电脑真源同步）
             createFaceTables(db)
         }
+        if (oldVersion < 7) {
+            // 2026-12-16：每个智能体指定的模型（空 = 智能体默认）
+            db.execSQL("ALTER TABLE agent ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 8) {
+            // 2026-12-17：agent 回传的媒体（网盘中转）：类型 image/video/audio + 完整媒体文件路径
+            db.execSQL("ALTER TABLE message ADD COLUMN media_kind TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE message ADD COLUMN media_path TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 9) {
+            // 2026-12-17：用户消息的附件清单（JSON 数组 [{"k":kind,"n":name},...]，聊天气泡显示预览用）
+            db.execSQL("ALTER TABLE message ADD COLUMN attach TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 10) {
+            // 2026-12-17：用户发来的文件本地副本字节数（计入会话磁盘占用）
+            db.execSQL("ALTER TABLE message ADD COLUMN att_bytes INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun agentRow(c: android.database.Cursor) = Agent(
@@ -195,14 +224,15 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
         key = c.getString(3), intro = c.getString(4), active = c.getInt(5) == 1,
         baseLan = c.getString(6), baseWan = c.getString(7),
         alias = c.getString(8), note = c.getString(9),
-        ctxTotal = c.getInt(10), diskBytes = c.getLong(11),
+        ctxTotal = c.getInt(10), diskBytes = c.getLong(11), model = c.getString(12),
     )
 
     private val AGENT_COLS =
         "id,name,base,api_key,intro,is_activated,base_lan,base_wan,alias,note," +
             "(SELECT IFNULL(SUM(s.ctx_tokens),0) FROM session s WHERE s.agent_id=agent.id)," +
-            "(SELECT IFNULL(SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes),0) FROM message m " +
-            "JOIN session s ON s.id=m.session_id WHERE s.agent_id=agent.id)"
+            "(SELECT IFNULL(SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes + m.att_bytes),0) FROM message m " +
+            "JOIN session s ON s.id=m.session_id WHERE s.agent_id=agent.id)," +
+            "model"
 
     fun agents(): List<Agent> = readableDatabase.rawQuery(
         "SELECT $AGENT_COLS FROM agent ORDER BY is_activated DESC, created_at DESC",
@@ -222,10 +252,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
             db.execSQL("UPDATE agent SET is_activated=0")
             db.execSQL(
                 "INSERT OR REPLACE INTO agent(id,name,base,api_key,intro,is_activated,created_at," +
-                    "base_lan,base_wan,alias,note) VALUES(?,?,?,?,?,1,?,?,?,?,?)",
+                    "base_lan,base_wan,alias,note,model) VALUES(?,?,?,?,?,1,?,?,?,?,?,?)",
                 arrayOf<Any>(
                     a.id, a.name, a.base, a.key, a.intro, System.currentTimeMillis(),
-                    a.baseLan, a.baseWan, a.alias, a.note,
+                    a.baseLan, a.baseWan, a.alias, a.note, a.model,
                 ),
             )
             db.setTransactionSuccessful()
@@ -244,6 +274,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
             arrayOf<Any>(alias, baseLan, baseWan, note, resolveBase(baseLan, baseWan, id), id),
         )
     }
+
+    /** 这个智能体指定使用的模型（空串 = 智能体默认）。 */
+    fun setAgentModel(id: String, model: String) =
+        writableDatabase.execSQL("UPDATE agent SET model=? WHERE id=?", arrayOf<Any>(model, id))
 
     /** 删除 agent（连同它的会话与消息）。 */
     fun deleteAgent(id: String) {
@@ -276,7 +310,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
         "SELECT s.id, s.agent_id, s.updated_at, " +
             "IFNULL((SELECT content FROM message WHERE session_id=s.id ORDER BY id DESC LIMIT 1),''), " +
             "s.ctx_tokens, " +
-            "IFNULL((SELECT SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes) FROM message m WHERE m.session_id=s.id),0) " +
+            "IFNULL((SELECT SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes + m.att_bytes) FROM message m WHERE m.session_id=s.id),0) " +
             "FROM session s WHERE s.agent_id=? ORDER BY s.updated_at DESC",
         arrayOf(agentId),
     ).use { c ->
@@ -293,7 +327,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
      */
     fun sessionBriefs(agentId: String, limit: Int = 10): List<Proto.SessionBrief> = readableDatabase.rawQuery(
         "SELECT s.id, " +
-            "IFNULL((SELECT content FROM message m WHERE m.session_id=s.id AND m.role='user' ORDER BY m.id DESC LIMIT 1),''), " +
+            "IFNULL((SELECT CASE WHEN content<>'' THEN content WHEN attach<>'' THEN '[附件]' ELSE '' END FROM message m WHERE m.session_id=s.id AND m.role='user' ORDER BY m.id DESC LIMIT 1),''), " +
             "IFNULL((SELECT MAX(ts) FROM message m WHERE m.session_id=s.id), s.updated_at), " +
             "(SELECT COUNT(*) FROM message m WHERE m.session_id=s.id), " +
             "s.ctx_tokens " +
@@ -385,6 +419,17 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
             arrayOf<Any>(path, bytes, id),
         )
 
+    /** 写入用户消息的附件清单 JSON 与本地副本总字节数。 */
+    fun setMessageAttach(id: Long, json: String, bytes: Long) =
+        writableDatabase.execSQL("UPDATE message SET attach=?, att_bytes=? WHERE id=?", arrayOf<Any>(json, bytes, id))
+
+    /** 写入 agent 回传媒体的类型与完整文件路径（缩略图走 setMessageImage）。 */
+    fun setMessageMedia(id: Long, kind: String, path: String) =
+        writableDatabase.execSQL(
+            "UPDATE message SET media_kind=?, media_path=? WHERE id=?",
+            arrayOf<Any>(kind, path, id),
+        )
+
     /** 写入人脸识别结果（按任务 id 找消息）。 */
     fun setFaceResult(taskId: String, result: String) =
         writableDatabase.execSQL(
@@ -392,17 +437,39 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
             arrayOf<Any>(result, taskId),
         )
 
+    /** 删一条消息（连同它的步骤行）。图片文件由调用方用 FaceRecognizer.deleteFiles 删。 */
+    fun deleteMessage(id: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM step WHERE message_id=?", arrayOf<Any>(id))
+            db.execSQL("DELETE FROM message WHERE id=?", arrayOf<Any>(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 未标识人脸（face.unknown）消息条数 / id 列表。 */
+    fun unknownFaceCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM message WHERE face_result='face.unknown'", null,
+    ).use { c -> if (c.moveToNext()) c.getInt(0) else 0 }
+
+    fun unknownFaceIds(): List<Long> = readableDatabase.rawQuery(
+        "SELECT id FROM message WHERE face_result='face.unknown' ORDER BY id", null,
+    ).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+
     /** 有图片的消息 id（清缓存时删图片文件用）：按会话 / 按 agent / 全部。 */
     fun imageIdsOfSession(sessionId: String): List<Long> = imageIds(
-        "SELECT id FROM message WHERE session_id=? AND img_path<>''", arrayOf(sessionId),
+        "SELECT id FROM message WHERE session_id=? AND (img_path<>'' OR attach<>'')", arrayOf(sessionId),
     )
 
     fun imageIdsOfAgent(agentId: String): List<Long> = imageIds(
-        "SELECT m.id FROM message m JOIN session s ON s.id=m.session_id WHERE s.agent_id=? AND m.img_path<>''",
+        "SELECT m.id FROM message m JOIN session s ON s.id=m.session_id WHERE s.agent_id=? AND (m.img_path<>'' OR m.attach<>'')",
         arrayOf(agentId),
     )
 
-    fun allImageIds(): List<Long> = imageIds("SELECT id FROM message WHERE img_path<>''", null)
+    fun allImageIds(): List<Long> = imageIds("SELECT id FROM message WHERE img_path<>'' OR attach<>''", null)
 
     private fun imageIds(sql: String, args: Array<String>?): List<Long> = readableDatabase.rawQuery(sql, args).use { c ->
         buildList { while (c.moveToNext()) add(c.getLong(0)) }
@@ -410,14 +477,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
 
     /** 当前 agent 的消息条数与内容总字节数（设置页展示用）。 */
     fun stats(agentId: String): Pair<Int, Long> = readableDatabase.rawQuery(
-        "SELECT COUNT(*), IFNULL(SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes),0) FROM message m " +
+        "SELECT COUNT(*), IFNULL(SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes + m.att_bytes),0) FROM message m " +
             "JOIN session s ON s.id=m.session_id WHERE s.agent_id=?",
         arrayOf(agentId),
     ).use { c -> if (c.moveToNext()) c.getInt(0) to c.getLong(1) else 0 to 0L }
 
     /** 本地全部会话消息占用的字节数（设置页「会话缓存」卡展示用）。 */
     fun allBytes(): Long = readableDatabase.rawQuery(
-        "SELECT IFNULL(SUM(LENGTH(CAST(content AS BLOB)) + img_bytes),0) FROM message", null,
+        "SELECT IFNULL(SUM(LENGTH(CAST(content AS BLOB)) + img_bytes + att_bytes),0) FROM message", null,
     ).use { c -> if (c.moveToNext()) c.getLong(0) else 0L }
 
     /** 清空某 agent 的全部历史消息（消息 + 它的会话）。 */
@@ -457,10 +524,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
     private fun msgRow(c: android.database.Cursor) = Msg(
         c.getLong(0), c.getString(1), c.getString(2), c.getLong(3),
         imgPath = c.getString(4), faceTask = c.getString(5), faceResult = c.getString(6),
+        mediaKind = c.getString(7), mediaPath = c.getString(8), attach = c.getString(9),
     )
 
     fun messages(sessionId: String): List<Msg> = readableDatabase.rawQuery(
-        "SELECT id,role,content,ts,img_path,face_task,face_result FROM message WHERE session_id=? ORDER BY id",
+        "SELECT id,role,content,ts,img_path,face_task,face_result,media_kind,media_path,attach FROM message WHERE session_id=? ORDER BY id",
         arrayOf(sessionId),
     ).use { c -> buildList { while (c.moveToNext()) add(msgRow(c)) } }
 
@@ -511,7 +579,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 6) {
      */
     fun messagesBefore(sessionId: String, before: Long, limit: Int): Pair<List<Msg>, Boolean> {
         val rows = readableDatabase.rawQuery(
-            "SELECT id,role,content,ts,img_path,face_task,face_result FROM message WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?",
+            "SELECT id,role,content,ts,img_path,face_task,face_result,media_kind,media_path,attach FROM message WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?",
             arrayOf(sessionId, before.toString(), limit.toString()),
         ).use { c -> buildList { while (c.moveToNext()) add(msgRow(c)) } }
         val hasMore = readableDatabase.rawQuery(

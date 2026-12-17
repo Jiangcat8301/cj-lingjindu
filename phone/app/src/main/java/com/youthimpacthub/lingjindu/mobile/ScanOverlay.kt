@@ -61,7 +61,7 @@ import java.util.concurrent.Executors
  * - 从相册选图：PickVisualMedia 取 Uri → 同一个 ML Kit client 解码，不写第二套解析
  */
 @Composable
-fun ScanOverlay(state: AppState, onQr: (String) -> Unit) {
+fun ScanOverlay(state: AppState, onClose: () -> Unit = { state.scan = false }, onQr: (String) -> Unit) {
     val statusPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var fired by remember { mutableStateOf(false) }
     var torchOn by remember { mutableStateOf(false) }
@@ -111,7 +111,7 @@ fun ScanOverlay(state: AppState, onQr: (String) -> Unit) {
         Box(
             Modifier.align(Alignment.TopEnd).padding(top = statusPad + 16.u(), end = 24.u())
                 .size(44.u()).clip(CircleShape).background(Color(0xCC000000))
-                .clickable { state.scan = false },
+                .clickable { onClose() },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Ic.close, contentDescription = t("scan.close", state.lang), tint = Color.White,

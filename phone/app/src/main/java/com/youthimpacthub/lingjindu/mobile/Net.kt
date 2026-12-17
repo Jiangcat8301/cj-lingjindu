@@ -62,6 +62,33 @@ object Net {
     }
 
     /**
+     * 模型清单：`GET /api/model/options`，只取 is_current 的 provider（未激活的 provider 的模型不可用），
+     * 只要模型名；排除 embedding 模型（payload 里没有类型字段，只能按名字含 "embedding" 判断）。
+     */
+    suspend fun modelOptions(base: String, key: String): List<String> = withContext(Dispatchers.IO) {
+        val c = open("$base/api/model/options", key)
+        try {
+            val code = c.responseCode
+            if (code != 200) throw ApiException(code, "options HTTP $code")
+            val arr = JSONObject(body(c)).optJSONArray("providers") ?: return@withContext emptyList()
+            val out = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                if (!p.optBoolean("is_current")) continue
+                val models = p.optJSONArray("models") ?: continue
+                for (j in 0 until models.length()) {
+                    val id = models.optString(j)
+                    if (id.isBlank() || id.contains("embedding", ignoreCase = true)) continue
+                    out.add(id)
+                }
+            }
+            out.toList()
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /**
      * 对话：**按顺序试多个 base**（内网优先、外网兜底），第一个成功的就是本次用的地址。
      * 全部失败 → 抛最后一个异常。
      */
@@ -123,8 +150,17 @@ object Net {
     /** 提交一个 run（按 session_id 续接上下文） */
     suspend fun runStart(
         base: String, key: String, model: String, sessionId: String, input: String,
+        imageParts: List<String> = emptyList(),
     ): Run = withContext(Dispatchers.IO) {
-        val payload = JSONObject().put("input", input).put("session_id", sessionId)
+        val inp: Any = if (imageParts.isEmpty()) input else org.json.JSONArray().put(
+            JSONObject().put("role", "user").put("content", org.json.JSONArray().apply {
+                if (input.isNotBlank()) put(JSONObject().put("type", "text").put("text", input))
+                imageParts.forEach { u ->
+                    put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", u)))
+                }
+            })
+        )
+        val payload = JSONObject().put("input", inp).put("session_id", sessionId)
         if (model.isNotBlank()) payload.put("model", model)
         val c = open("$base/v1/runs", key, "POST")
         try {

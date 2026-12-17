@@ -66,6 +66,16 @@ object Proto {
     const val T_IMAGE = 20          // 手机 → 眼镜：{id, ts, img} 小图（白底 alpha=亮度 PNG 的 base64），眼镜 chat 显示
     const val T_FACE = 21           // 手机 → 眼镜：{id, result} 人脸识别结果（face.match|姓名 / face.unknown / face.noface / face.error|原因），挂在该图片消息下
 
+    // 模型选择（2026-12-16 加，per-agent：每个智能体自己一份模型设置）
+    const val T_MODEL_LIST_REQ = 22  // 眼镜 → 手机：要当前激活智能体的模型列表
+    const val T_MODEL_LIST = 23      // 手机 → 眼镜：{models:[...], current:"..."}（current 空 = 智能体默认）
+    const val T_SET_MODEL = 24       // 眼镜 → 手机：设置当前激活智能体的模型 {model}（空 = 智能体默认）
+    // 删除消息（2026-12-17 加）：手机 → 眼镜，{ids:[messageId,...]}，眼镜按 id 移除行并删小图
+    const val T_DEL_MSG = 25
+
+    // 手机卡信号强度（2026-12-17 加）：手机 → 眼镜，{level:0..4}（0 = 无信号/未获得）
+    const val T_SIGNAL = 26
+
     // 5 分钟录音（双声道 16k）= 19.2MB + 44B 头，留余量到 24MB
     const val MAX_PAYLOAD = 24 * 1024 * 1024
 
@@ -73,6 +83,8 @@ object Proto {
     data class HistItem(
         val id: Long, val text: String, val mine: Boolean, val ts: Long,
         val img: String = "", val face: String = "",
+        /** 用户消息附件文件名清单（图片缩略图走 img，这里只放非图片文件，眼镜端显示「图标 文件名」行） */
+        val files: List<String> = emptyList(),
     )
 
     /** 会话摘要（两端同构）：id / 最后一条发给 agent 的指令 / 最后发送时间 / 消息条数 / 当前总 ctx */

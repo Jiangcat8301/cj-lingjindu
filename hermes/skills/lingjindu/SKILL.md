@@ -1,13 +1,18 @@
 ---
 name: lingjindu
-description: Use when pairing/enrolling/syncing Lingjindu faces on PC.
-version: 2.1.0
+description: Use when a message has an [附件]/[媒体] feishu marker (pull first) or Lingjindu pairing/face.
+version: 2.3.0
 license: MIT
 platforms: [windows, linux, macos]
 metadata:
   hermes:
-    tags: [lingjindu, qrcode, pairing, api-server, phone-app, face-library]
+    tags: [lingjindu, qrcode, pairing, api-server, phone-app, face-library, feishu, attachment]
 ---
+
+> **最优先规则 — 消息末尾带 `[附件] …|feishu:<token>` 或 `[媒体] …|feishu:<token>`**
+> 看到标记后**第一件事、立即执行**（不要先在本机磁盘找文件、不要先问用户、不要自己调飞书 API）：
+> `python scripts/netdisk.py pull "<含标记的原文>" --out <workspace>/temp/lingjindu-inbox`
+> 然后读下载下来的文件再回答。详见「附件 / 媒体标记」一节。
 
 # 灵津渡 · 配对码 与 电脑端人脸库
 
@@ -19,6 +24,8 @@ metadata:
 ## When to Use
 
 - **用**：用户说「出配对码」「生成二维码」「让手机连上 agent」「配一下 App」
+- **用**：用户说「生成飞书授权码」「生成网盘授权码」「生成授权码」 → 跑 `scripts/gen-netdisk-qr.py` 出二维码
+- **用**：消息里出现 `[附件] …|feishu:<token>` 或 `[媒体] …|feishu:<token>` 标记 → **先跑 `scripts/netdisk.py pull`，再做别的**（见「附件 / 媒体标记」）
 - **用**：用户说「录入人脸」「把这张照片里的人存进人脸库」「这是谁（录入）」「初始化人脸库」「看下人脸库里有谁」
 - **用**：收到手机发来的 **`开始人脸库同步`** → 立刻 `python scripts/sync_server.py --detach` 并**只回它打印的那行 JSON**（见「人脸库同步」一节）
 - **不用**：眼镜↔手机的本地离线链路（那是 RFCOMM + 本地 Paraformer，不碰 Hermes）；眼镜端 AIUI 版的配对（那是另一套 AIUI 眼镜 App，payload 格式不同）
@@ -115,6 +122,47 @@ python scripts/gen-pair-qr.py --check --out ~/lingjindu-pair-qr.png
 > 写完 key **不用重启 gateway** —— `/p/<profile>` 的鉴权按请求现读该 profile 的 `.env`（实测即时生效）。
 > 但**根 `.env` 的端口/host 改动要重启**（那是监听器 bind 参数）。
 
+## 网盘暂存空间（飞书云盘，2026-12-17 加）
+
+用户说 **「生成飞书授权码」/「生成网盘授权码」** → 运行：
+
+```bash
+python scripts/gen-netdisk-qr.py --out <workspace>/temp/lingjindu-netdisk-qr.png
+```
+
+然后 `MEDIA:<路径>` 把 PNG 交给用户（手机设置 → 网盘暂存空间 → 扫码授权）。
+- payload：`LJD-NETDISK:1|feishu|<app_id>|<app_secret>`
+- 第一版只支持 feishu；其它平台明确回「暂不支持」。没配 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 就报「未配置」不出码。
+- 凭据从 profile `.env` 读，**不打印、不写进聊天正文**。PNG 含凭据，扫完删掉。
+
+## 附件 / 媒体标记（手机 ↔ agent，飞书云盘中转）— 硬规则
+
+手机发来的消息尾部带 `[附件] <文件名>|feishu:<file_token>` 或 `[媒体] <类型>|<文件名>|feishu:<file_token>`。
+**看到标记 = 立即按下面三步做，不要先探索本机、不要先问用户。**
+
+1. **只跑这一条命令**（把消息里含标记的那一段原文整体传进去）：
+   ```bash
+   python scripts/netdisk.py pull "<含标记的文本>" --out <workspace>/temp/lingjindu-inbox
+   ```
+   脚本会下载到 `<workspace>/temp/lingjindu-inbox/<原文件名>` 并**自动删除云盘里的中转文件**（**不要加 `--keep`**）。
+2. 读 `<workspace>/temp/lingjindu-inbox/<原文件名>` 的内容再回答。
+3. 收尾自查：文件在 `temp/lingjindu-inbox/` 下、文件名是原名、云盘 `cj-lingjindu-temp/` 里那条已消失。
+
+**禁止（都是实测踩过的）**：
+
+- ❌ 先去本机磁盘 `find` / `grep` 同名文件（浪费 1~2 分钟，根本找不到）
+- ❌ 自己调 `netdisk.download(token)` 或飞书 drive API 手写下载 —— 落盘名/目录不对，且**不会删云盘中转文件**
+- ❌ 把文件写到 `temp/` 根目录或别的路径（必须落在 `temp/lingjindu-inbox/` 且保留原文件名）
+- ❌ 加 `--keep`（中转文件必须删）
+
+**反例（真实发生，2026-12-17 实测）**：agent 收到 `[附件] xxx.pdf|feishu:CNwtb…` 后先在本机
+`find/grep` 了 90 秒，最后自己用 `netdisk.download()` 存到 `temp/attach-test.pdf` 且没删云盘文件 →
+违规。唯一正确路径是第 1 步的 `netdisk.py pull`。
+
+**出站（agent → 手机）**：`python scripts/netdisk.py upload-media <path>`（视频会用 ffmpeg 抽首帧并一起上传），
+把打印出的 `[媒体] …` 行原样放进回复里，手机自动下载。
+中介目录固定为云盘根目录下 `cj-lingjindu-temp/`。
+
 ## Pitfall 速查
 
 | # | 症状 | 原因 / 解法 |
@@ -132,6 +180,7 @@ python scripts/gen-pair-qr.py --check --out ~/lingjindu-pair-qr.png
 | L-11 | 老码（只有一个地址）扫了还能用 | 手机端解析是 `addrLine.split("|")`，只给一个地址时它当内网、外网为空 → 能配对但没 fallback。**向后兼容是故意的**，不是 bug |
 | L-12 | 解图脚本没识别双地址 | `verify-pair-qr.py` 也要按 `|` 切开打印 LAN/WAN 并分别校验 `base` 以 `/p/<Agent ID>` 结尾；只按三行校验会漏掉外网格式错误 |
 | L-13 | 命名 profile 出码时脚本说找不到 key | 该 profile 自己 `.env` 里没有 `API_SERVER_KEY`。**不能回退根 `.env` 的 key**（`/p/<profile>` 只认自己那把，根 key 必然 401，出码必扫不通）——给该 profile 生成一把写进它自己的 `.env` |
+| L-14 | 收到 `[附件] …|feishu:<token>` 后到处找本地文件 / 自己手写下载 / 云盘中转文件残留 | 必须是 `netdisk.py pull`（下载 + 落 `temp/lingjindu-inbox/<原名>` + 删云盘文件）。手写 `netdisk.download()` 不会删云盘、路径也不对 |
 
 ## 校验清单（出码前过一遍）
 

@@ -1,5 +1,6 @@
 package com.youthimpacthub.lingjindu.rokid
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -8,6 +9,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.content.Context
+import android.os.BatteryManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,8 +20,10 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,14 +52,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -62,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -90,6 +102,10 @@ data class HomeUiState(
     val glassesVersion: String = "0.2.0",
     val phoneVersion: String = "0.1.0",
     val agentName: String = "xiaokuku",
+    /** 当前激活智能体指定的模型（空 = 智能体默认） */
+    val model: String = "",
+    /** 手机卡信号格数（0..4，手机推送；0 = 无信号/未获得） */
+    val signalLevel: Int = 0,
     val lastAnswer: String = "明天多云转小雨，12~19℃，傍晚开始降雨，记得带伞。",
     val lastQuestion: String = "北京明天天气怎么样？",
     val lastAt: String = "3 分钟前",
@@ -119,7 +135,16 @@ fun HomeScreen(state: HomeUiState = HomeUiState()) {
                 lineHeight = 27.sp,
             )
             Spacer(Modifier.weight(1f))
-            HomeClock()
+            // 日期/时间两行的高度 = 右侧图标列的高度：电池顶对齐日期顶、信号柱底对齐时间底
+            Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
+                HomeClock()
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.fillMaxHeight().padding(top = 2.dp, bottom = 4.5.dp)) {
+                    BatteryIcon()
+                    Spacer(Modifier.height(2.dp))
+                    SignalBars(state.signalLevel, Modifier.weight(1f))
+                }
+            }
         }
         Spacer(Modifier.height(6.dp)) // 10px
         Row(verticalAlignment = Alignment.Bottom) {
@@ -146,6 +171,19 @@ fun HomeScreen(state: HomeUiState = HomeUiState()) {
             color = if (state.agentName.isBlank()) GreenDim else Green,
             fontSize = 17.sp,                                    // 25px
         )
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {     // 当前使用模型（纯文字）
+            Text("当前使用模型", color = GreenLabel, fontSize = 10.sp)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                state.model.ifBlank { "智能体默认" },
+                color = if (state.model.isBlank()) GreenDim else Green,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Text("最后对话", color = GreenLabel, fontSize = 10.sp)
         Text(
@@ -156,6 +194,7 @@ fun HomeScreen(state: HomeUiState = HomeUiState()) {
             maxLines = 2,                         // 最多 2 行
             overflow = TextOverflow.Ellipsis,
         )
+        Spacer(Modifier.height(10.dp))
         Text(
             if (state.lastQuestion.isBlank()) "${state.lastAt} · 还没有提问"
             else "${state.lastAt} · 问：${state.lastQuestion}",
@@ -214,6 +253,99 @@ private fun HomeClock() {
     }
 }
 
+/** 右上角横放电池图标：按电量百分比填充（本机 BatteryManager，每 15s 刷新一次）；正极小凸点在左 */
+@Composable
+private fun BatteryIcon() {
+    val ctx = LocalContext.current
+    var pct by remember { mutableIntStateOf(readBatteryPct(ctx)) }
+    var charging by remember { mutableStateOf(readBatteryCharging(ctx)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            pct = readBatteryPct(ctx)
+            charging = readBatteryCharging(ctx)
+            delay(15000L)
+        }
+    }
+    Canvas(Modifier.width(24.dp).height(12.dp)) {
+        val stroke = 1.2.dp.toPx()
+        val capW = size.width * 0.08f
+        val bodyX = capW + 1.5.dp.toPx()
+        val bodyW = size.width - bodyX
+        val capH = size.height * 0.44f
+        // 正极小凸点（在左边）
+        drawRect(
+            color = Green,
+            topLeft = Offset(0f, (size.height - capH) / 2),
+            size = Size(capW, capH),
+        )
+        drawRoundRect(
+            color = Green, topLeft = Offset(bodyX, 0f), size = Size(bodyW, size.height),
+            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()), style = Stroke(stroke),
+        )
+        val pad = stroke + 1.2.dp.toPx()
+        val innerW = (bodyW - pad * 2) * (pct.coerceIn(0, 100) / 100f)
+        if (innerW > 0f) {
+            drawRect(
+                color = Green.copy(alpha = if (charging) 0.35f else 1f),
+                topLeft = Offset(bodyX + pad, pad),
+                size = Size(innerW, size.height - pad * 2),
+            )
+        }
+        if (charging) {
+            // 接上电源：电池里画一个闪电（亮绿，压在变暗的电量条上）
+            val ih = size.height - pad * 2
+            val cx = bodyX + bodyW / 2f
+            val cy = size.height / 2f
+            val bh = ih * 0.95f
+            val bw = bh * 0.55f
+            val pts = floatArrayOf(
+                0.12f, -0.5f, -0.46f, 0.06f, -0.04f, 0.06f,
+                -0.14f, 0.5f, 0.46f, -0.06f, 0.04f, -0.06f,
+            )
+            val path = Path().apply {
+                moveTo(cx + pts[0] * bw, cy + pts[1] * bh)
+                lineTo(cx + pts[2] * bw, cy + pts[3] * bh)
+                lineTo(cx + pts[4] * bw, cy + pts[5] * bh)
+                lineTo(cx + pts[6] * bw, cy + pts[7] * bh)
+                lineTo(cx + pts[8] * bw, cy + pts[9] * bh)
+                lineTo(cx + pts[10] * bw, cy + pts[11] * bh)
+                close()
+            }
+            drawPath(path, Green)
+        }
+    }
+}
+
+/** 电池下方信号柱：4 根竖柱从左到右由矮到高，总宽 24dp 与电池一致；点亮格数 = 手机推送的手机卡信号（0..4） */
+@Composable
+private fun SignalBars(level: Int, modifier: Modifier = Modifier) {
+    val bars = level.coerceIn(0, 4)
+    Canvas(modifier.width(24.dp)) {
+        val gap = 2.dp.toPx()
+        val barW = (size.width - gap * 3) / 4
+        val hUnit = size.height / 4
+        for (i in 0 until 4) {
+            val h = hUnit * (i + 1)
+            drawRect(
+                color = if (i < bars) Green else GreenDim,
+                topLeft = Offset(i * (barW + gap), size.height - h),
+                size = Size(barW, h),
+            )
+        }
+    }
+}
+
+/** 是否接着电源（插着充电器就算，含充满涓流） */
+private fun readBatteryCharging(ctx: Context): Boolean = try {
+    val i = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+    i != null && i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+} catch (_: Throwable) { false }
+
+private fun readBatteryPct(ctx: Context): Int = try {
+    val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+} catch (_: Throwable) { 0 }
+
 /** 一行操作说明：动作名亮绿，说明文字次级 */
 private fun opsLine(k1: String, v1: String, k2: String, v2: String): AnnotatedString =
     buildAnnotatedString {
@@ -259,6 +391,8 @@ fun ChatScreen(
     onAtBottomChange: (Boolean) -> Unit = {},
     /** 回到底部的命令序号（每次 +1 触发一次滚到底） */
     scrollToBottomCmd: Int = 0,
+    /** 删除消息的序号：行数变少时不能当成"新消息"把视口拽到底 */
+    delTick: Int = 0,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -302,7 +436,10 @@ fun ChatScreen(
     // 新消息到了 → 滚到底（最新那条在下面）。
     // 但"加载更早一页"是在前面插入，size 也变了 —— 那时不能跳到底，
     // 要保持在原来的位置（用户正在看老消息）。
-    LaunchedEffect(lines.size) {
+    var lastDel by remember { mutableStateOf(delTick) }
+    LaunchedEffect(lines.size, delTick) {
+        // 删除导致的条数变化：不滚（保持视口锚定，items 用 id 作 key 会自动校正）
+        if (delTick != lastDel) { lastDel = delTick; return@LaunchedEffect }
         if (lines.isEmpty()) return@LaunchedEffect
         if (prependCount > 0) {
             // 前面插了 prependCount 条 → 把视口挪回去，保持在看的那条不动
@@ -353,7 +490,7 @@ fun ChatScreen(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            items(lines) { m ->
+            items(lines, key = { "${it.id}_${it.ts}" }) { m ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 3.dp, horizontal = 4.dp),
                     horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start,
@@ -379,17 +516,33 @@ fun ChatScreen(
                                 }
                                 if (bmp != null) {
                                     // 手机生成的白底 + alpha=亮度 PNG → tint 绿色后 alpha 当亮度 = 单绿灰度图（高 ≤100px）
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = null,
-                                        colorFilter = ColorFilter.tint(Green),
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .border(1.dp, GreenBorder, RoundedCornerShape(10.dp))
-                                            .padding(2.dp)
-                                            .heightIn(max = 66.dp)
-                                            .widthIn(max = 120.dp),
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(Green),
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .border(1.dp, GreenBorder, RoundedCornerShape(10.dp))
+                                                .padding(2.dp)
+                                                .heightIn(max = 66.dp)
+                                                .widthIn(max = 120.dp),
+                                        )
+                                        if (m.kind == "video") {
+                                            // 视频：缩略图上叠一个「播放」图标
+                                            Canvas(Modifier.size(30.dp)) {
+                                                drawCircle(Color.Black.copy(alpha = 0.6f), radius = size.minDimension / 2f)
+                                                drawCircle(Green, radius = size.minDimension / 2f, style = Stroke(1.5.dp.toPx()))
+                                                val path = Path().apply {
+                                                    moveTo(size.width * 0.40f, size.height * 0.30f)
+                                                    lineTo(size.width * 0.40f, size.height * 0.70f)
+                                                    lineTo(size.width * 0.72f, size.height * 0.50f)
+                                                    close()
+                                                }
+                                                drawPath(path, Green)
+                                            }
+                                        }
+                                    }
                                 }
                                 val ft = faceText(m.face)
                                 if (ft.isNotBlank()) {
@@ -402,29 +555,68 @@ fun ChatScreen(
                                         modifier = Modifier.padding(top = 3.dp, end = 4.dp),
                                     )
                                 }
-                            } else {
-                            Text(
-                                m.text,
-                                color = GreenDim,
-                                fontSize = 15.sp,
-                                lineHeight = 21.sp,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier
-                                    // 2026-12-14 蒋老师要求：用户消息的框暗一些 → 白框改暗绿描边
-                                    .border(1.dp, GreenBorder, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
+                            }
+                            if (m.files.isNotEmpty()) {
+                                // 非图片附件：一行一个「格式图标 文件名」，文件名超长省略
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    modifier = Modifier.padding(top = 3.dp),
+                                ) {
+                                    m.files.forEach { name ->
+                                        Row(
+                                            Modifier.padding(vertical = 2.dp)
+                                                .widthIn(max = 180.dp)
+                                                .border(1.dp, GreenBorder, RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                FileGlyph.of(name).toString(),
+                                                color = Green, fontSize = 15.sp,
+                                                fontFamily = FileGlyph.family, maxLines = 1,
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                name, color = GreenDim, fontSize = 13.sp, maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (m.text.isNotBlank() && !(m.img.isNotBlank() && m.text == "[图片]")) {
+                                Text(
+                                    m.text,
+                                    color = GreenDim,
+                                    fontSize = 15.sp,
+                                    lineHeight = 21.sp,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier
+                                        // 2026-12-14 蒋老师要求：用户消息的框暗一些 → 白框改暗绿描边
+                                        .border(1.dp, GreenBorder, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
                             }
                         }
                     } else {
-                        Text(
-                            m.text,
-                            color = Green,
-                            fontSize = 15.sp,
-                            lineHeight = 21.sp,
-                            textAlign = TextAlign.Start,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Column {
+                            if (m.dur > 0) {
+                                Text(
+                                    "请求耗时 ${(m.dur / 1000).coerceAtLeast(1)}s",
+                                    color = GreenDim, fontSize = 11.sp,
+                                    modifier = Modifier.padding(bottom = 2.dp),
+                                )
+                            }
+                            Text(
+                                m.text,
+                                color = Green,
+                                fontSize = 15.sp,
+                                lineHeight = 21.sp,
+                                textAlign = TextAlign.Start,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -511,6 +703,10 @@ private fun fmtStamp(ts: Long): String {
 data class SettingsUiState(
     val phoneVersion: String = "",
     val agentName: String = "",
+    /** 当前激活智能体指定的模型（空 = 智能体默认） */
+    val model: String = "",
+    /** 当前激活智能体的模型清单（手机同步） */
+    val models: List<String> = emptyList(),
     /** 手机上已注册的智能体：id → 名字 */
     val agents: List<Pair<String, String>> = emptyList(),
     val autoStop: Boolean = true,
@@ -539,6 +735,7 @@ fun SettingsScreen(state: SettingsUiState = SettingsUiState()) {
         Text(
             if (state.sub.isEmpty()) "设置" else when (state.sub) {
                 "agent" -> "当前智能体"
+                "model" -> "当前模型"
                 "autoStop" -> "自动停录"
                 "keepOn" -> "保持长亮"
                 "sessions" -> "选择会话"
@@ -556,13 +753,35 @@ fun SettingsScreen(state: SettingsUiState = SettingsUiState()) {
                 settingsItem(0, state.sel, "开始新会话", "")
                 settingsItem(1, state.sel, "选择会话", "")
                 settingsItem(2, state.sel, "当前智能体", state.agentName.ifBlank { "未激活" })
-                settingsItem(3, state.sel, "自动停录", if (state.autoStop) "开" else "关")
-                settingsItem(4, state.sel, "保持长亮", if (state.keepOn) "开" else "关")
+                settingsItem(3, state.sel, "当前模型", state.model.ifBlank { "智能体默认" })
+                settingsItem(4, state.sel, "自动停录", if (state.autoStop) "开" else "关")
+                settingsItem(5, state.sel, "保持长亮", if (state.keepOn) "开" else "关")
                 // 已配对 → 清除配对；未配对 → 选蓝牙设备主动配对
                 if (state.paired) {
-                    settingsItem(5, state.sel, "清除配对", "")
+                    settingsItem(6, state.sel, "清除配对", "")
                 } else {
-                    settingsItem(5, state.sel, "选择蓝牙设备配对", "")
+                    settingsItem(6, state.sel, "选择蓝牙设备配对", "")
+                }
+            }
+            "model" -> {
+                if (state.models.isEmpty()) {
+                    Text("正在获取模型列表…", color = GreenDim, fontSize = 14.sp)
+                } else {
+                    val listState = rememberLazyListState()
+                    // 镜腿一项项滑：选中项移到屏外就跟着滚（让它落在第 4 行附近）
+                    LaunchedEffect(state.sel) {
+                        if (state.sel >= 0) listState.animateScrollToItem((state.sel - 3).coerceAtLeast(0))
+                    }
+                    LazyColumn(Modifier.weight(1f), state = listState) {
+                        items(state.models.size + 1) { i ->
+                            if (i == 0) {
+                                modelItem(0, state.sel, "智能体默认", state.model.isBlank())
+                            } else {
+                                val name = state.models[i - 1]
+                                modelItem(i, state.sel, name, name == state.model)
+                            }
+                        }
+                    }
                 }
             }
             "pair" -> {
@@ -614,8 +833,8 @@ fun SettingsScreen(state: SettingsUiState = SettingsUiState()) {
             }
         }
 
-        // 会话列表 / 蓝牙设备列表自己占满剩余空间 → 这里不再抢一份 weight
-        if (state.sub != "sessions" && state.sub != "pair") Spacer(Modifier.weight(1f))
+        // 会话列表 / 蓝牙设备列表 / 模型列表自己占满剩余空间 → 这里不再抢一份 weight
+        if (state.sub != "sessions" && state.sub != "pair" && state.sub != "model") Spacer(Modifier.weight(1f))
         if (state.notice.isNotBlank()) {
             Text(state.notice, color = Green, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 10.dp))
@@ -678,6 +897,58 @@ private fun sessionItem(index: Int, sel: Int, s: Proto.SessionBrief, current: Bo
 
 /** 上下文 token 紧凑显示（会话列表用）：0 显示 0 ctx。 */
 private fun fmtCtxVol(n: Int): String = if (n >= 1000) "${n / 1000}k ctx" else "$n ctx"
+
+/**
+ * 模型列表的一行：选中反白，当前用着的标「当前」。
+ * 选中项名字太长时横向滚动看全名（未确认前）：滚到末尾 → 停 2s → 回起点重滚。
+ */
+@Composable
+private fun modelItem(index: Int, sel: Int, name: String, current: Boolean) {
+    val on = index == sel
+    val fg = if (on) Color.Black else Green
+    val dim = if (on) Color.Black else GreenLabel
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(if (on) Green else Color.Transparent)
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MarqueeText(name, fg, 15.sp, on, Modifier.weight(1f))
+        if (current) {
+            Spacer(Modifier.width(6.dp))
+            Text("当前", color = dim, fontSize = 12.sp, maxLines = 1)
+        }
+    }
+}
+
+/** 单行文字：active 且文字超出容器时横向滚（约 40px/s）→ 到末尾停 2s → 回起点重滚；否则静止。 */
+@Composable
+private fun MarqueeText(text: String, color: Color, fontSize: TextUnit, active: Boolean, modifier: Modifier = Modifier) {
+    var boxW by remember { mutableStateOf(0) }
+    var textW by remember(text) { mutableStateOf(0) }
+    val x = remember { Animatable(0f) }
+    LaunchedEffect(active, textW, boxW, text) {
+        x.snapTo(0f)
+        if (!active || textW <= boxW) return@LaunchedEffect
+        val overflow = (textW - boxW).toFloat()
+        val dur = ((overflow / 40f) * 1000f).toInt().coerceIn(400, 8000)
+        while (true) {
+            delay(800)
+            x.animateTo(-overflow, tween(dur, easing = LinearEasing))
+            delay(2000)
+            x.snapTo(0f)
+        }
+    }
+    Box(modifier.clipToBounds().onSizeChanged { boxW = it.width }) {
+        Text(
+            text, color = color, fontSize = fontSize, maxLines = 1, softWrap = false,
+            // Text 的布局宽度被容器夹住，it.size.width 永远是容器宽 → 取文本的完整固有宽度
+            onTextLayout = { textW = it.multiParagraph.intrinsics.maxIntrinsicWidth.toInt() },
+            modifier = Modifier.graphicsLayer { translationX = x.value },
+        )
+    }
+}
 
 /** 设置页的一行：标签 + 值；选中项反白（亮绿底 + 黑字，单绿屏上唯一的高对比强调）。 */
 @Composable

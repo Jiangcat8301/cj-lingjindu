@@ -51,6 +51,12 @@ class MainActivity : ComponentActivity() {
     private var sessions by mutableStateOf<List<Proto.SessionBrief>>(emptyList())
     /** 当前会话 id（空 = 新会话） */
     private var curSession by mutableStateOf("")
+    /** 当前激活智能体指定的模型（空 = 智能体默认） */
+    private var curModel by mutableStateOf("")
+    /** 当前激活智能体的模型清单（手机同步过来的） */
+    private var curModels by mutableStateOf<List<String>>(emptyList())
+    /** 手机卡信号格数（0..4，手机推送） */
+    private var signalLevel by mutableStateOf(0)
     /** 自动停录（默认开） */
     private var autoStop by mutableStateOf(true)
     /**
@@ -74,6 +80,8 @@ class MainActivity : ComponentActivity() {
     // shortcut: 拿握手帧里的 agent 名当身份，两个同名 agent 会认成同一个（别名已带 id，正常不会撞）
     private var chatAgent = ""                          // 这份 chat 窗口属于哪个 agent（换 agent 就重拉）
     private var prependCount by mutableStateOf(0)        // 最近一次往前插了几条（保持滚动位置）
+    /** 最近一次删除的序号（行数变少时 ChatScreen 据此跳过"新消息滚到底"） */
+    private var delTick by mutableStateOf(0)
 
     /** 滚动命令：序号 + 方向（true = 往更早）。chat 页用它驱动 LazyColumn。 */
     private var scrollCmd by mutableStateOf(0)
@@ -82,6 +90,8 @@ class MainActivity : ComponentActivity() {
     private var chatAtBottom by mutableStateOf(true)
     /** 回到底部的命令序号（双击时 +1） */
     private var scrollToBottomCmd by mutableStateOf(0)
+    /** 本轮请求开始时间（算「请求耗时 Ns」用；0 = 没在跑） */
+    private var runStartMs by mutableStateOf(0L)
 
     private lateinit var link: Link
     private lateinit var recorder: Recorder
@@ -123,19 +133,34 @@ class MainActivity : ComponentActivity() {
                     paired = true
                     Pairing.markHandshaked(this)
                 }
+                if (st.connected) curModel = st.model       // 握手帧带的当前模型（home 立即可显示）
                 // 连上手机（含切换 agent 后的重连）→ 把 chat/home 换成这个 agent 的最新一页；
                 // 这个 agent 没有会话时手机回空 → 等价于开始新会话
                 if (st.connected && st.agentName != chatAgent) {
                     chatAgent = st.agentName
+                    curModels = emptyList()     // 旧 agent 的模型清单作废，等手机推新的
                     clearChat()
                     historyReplace = true      // 下一帧历史 = 替换窗口
                     if (!link.requestHistory(0L)) chatAgent = ""   // 没发出去 → 下次连上重来
                 }
             },
-            onText = { t, mine, id, ts, ctx ->
+            onText = { t, mine, id, ts, ctx, files ->
                 // agent 的回复（mine=false）才结束等待；指令回显只是"手机收到了"
                 prependCount = 0        // 新消息追加在尾部，不用再补位置偏移
-                if (lines.none { it.id == id && id > 0 }) lines = lines + ChatMsg(id, t, mine, ts)
+                val idx = if (id > 0) lines.indexOfFirst { it.id == id } else -1
+                if (idx >= 0) {
+                    // 同一条消息的第二帧（T_IMAGE / T_TEXT_ME 谁先到都行）：补文字与附件
+                    val old = lines[idx]
+                    val newText = if (t.isNotBlank()) t else old.text
+                    val newFiles = if (files.isNotEmpty()) files else old.files
+                    if (newText != old.text || newFiles != old.files) {
+                        lines = lines.toMutableList().also { it[idx] = old.copy(text = newText, files = newFiles) }
+                    }
+                } else {
+                    val dur = if (!mine && runStartMs > 0) android.os.SystemClock.elapsedRealtime() - runStartMs else 0L
+                    lines = lines + ChatMsg(id, t, mine, ts, dur = dur, files = files)
+                    if (!mine) runStartMs = 0L
+                }
                 History.save(this, lines)          // 持久化：重启后 home 的「问」还在
                 page = "chat"; notice = ""
                 if (!mine) {
@@ -148,7 +173,7 @@ class MainActivity : ComponentActivity() {
             onHistory = { items, more, ctx ->
                 val fresh = items.map { h ->
                     val img = if (h.img.isNotBlank()) History.saveImage(this, h.id, h.img) else ""
-                    ChatMsg(h.id, h.text, h.mine, h.ts, img, h.face)
+                    ChatMsg(h.id, h.text, h.mine, h.ts, img, h.face, files = h.files)
                 }
                 ctxTokens = ctx
                 if (historyReplace) {
@@ -179,22 +204,27 @@ class MainActivity : ComponentActivity() {
                 when (phase) {
                     "thinking" -> {
                         progressPhase = "thinking"
-                        progressSince = android.os.SystemClock.elapsedRealtime()
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        progressSince = nowMs
+                        if (runStartMs == 0L) runStartMs = nowMs
                     }
                     "tool" -> progressPhase = "tool"
                     "replying" -> progressPhase = "replying"
-                    else -> { progressPhase = ""; progressSince = 0L }
+                    else -> {
+                        progressPhase = ""; progressSince = 0L
+                        if (phase == "idle") runStartMs = 0L
+                    }
                 }
             },
             onTakePhoto = { reqId -> capturePhoto(reqId) },
-            onImage = { id, ts, img ->
+            onImage = { id, ts, img, kind ->
                 val name = History.saveImage(this, id, img)
                 if (name.isNotBlank() && id > 0) {
                     val idx = lines.indexOfFirst { it.id == id }
                     if (idx >= 0) {
-                        lines = lines.toMutableList().also { it[idx] = it[idx].copy(img = name) }
+                        lines = lines.toMutableList().also { it[idx] = it[idx].copy(img = name, kind = kind) }
                     } else {
-                        lines = lines + ChatMsg(id, "[图片]", true, ts, name)
+                        lines = lines + ChatMsg(id, "[图片]", true, ts, name, kind = kind)
                     }
                     History.save(this, lines)
                     notice = ""
@@ -212,6 +242,21 @@ class MainActivity : ComponentActivity() {
                     if (chatAtBottom) scrollToBottomCmd++
                 }
             },
+            onModels = { list, current ->
+                curModels = list
+                curModel = current
+                if (list.isEmpty() && settingsSub == "model") notice = "无法获取模型列表"
+            },
+            onDel = { ids ->
+                val gone = lines.filter { it.id in ids }
+                if (gone.isNotEmpty()) {
+                    lines = lines.filter { it.id !in ids }
+                    gone.forEach { if (it.img.isNotBlank()) History.deleteImage(this, it.img) }
+                    History.save(this, lines)
+                    delTick++
+                }
+            },
+            onSignal = { signalLevel = it },
         )
         recorder = Recorder(
             context = this,
@@ -228,6 +273,7 @@ class MainActivity : ComponentActivity() {
                             page = "chat"
                             notice = "已发送，等待识别…"
                             waiting = true
+                            runStartMs = android.os.SystemClock.elapsedRealtime()
                         }
                     }
                 }
@@ -265,11 +311,14 @@ class MainActivity : ComponentActivity() {
                     prependCount = prependCount,
                     onAtBottomChange = { chatAtBottom = it },
                     scrollToBottomCmd = scrollToBottomCmd,
+                    delTick = delTick,
                 )
                 "settings" -> SettingsScreen(
                     SettingsUiState(
                         phoneVersion = linkState.phoneVersion,
                         agentName = linkState.agentName,
+                        model = curModel,
+                        models = curModels,
                         agents = agents,
                         autoStop = autoStop,
                         keepOn = keepOn,
@@ -299,6 +348,8 @@ class MainActivity : ComponentActivity() {
                             glassesVersion = BuildConfig.VERSION_NAME,
                             phoneVersion = linkState.phoneVersion,
                             agentName = linkState.agentName,
+                            model = curModel,
+                            signalLevel = signalLevel,
                             lastAnswer = lastAgent,
                             lastQuestion = lastMine,
                             lastAt = "刚刚",
@@ -318,6 +369,7 @@ class MainActivity : ComponentActivity() {
         ctxTokens = 0
         progressPhase = ""
         progressSince = 0L
+        runStartMs = 0L
         History.clearImages(this)
         History.save(this, lines)
     }
@@ -415,8 +467,9 @@ class MainActivity : ComponentActivity() {
 
     /** 设置页的行数（滑动选择的范围）。unpair 是确认框，没有可选项。 */
     private fun settingsRows(): Int = when (settingsSub) {
-        "" -> 6
+        "" -> 7
         "agent" -> agents.size
+        "model" -> curModels.size + 1       // + 首项「智能体默认」
         "autoStop" -> 2
         "keepOn" -> 2
         "sessions" -> sessions.size
@@ -445,16 +498,22 @@ class MainActivity : ComponentActivity() {
                     settingsSub = "agent"; settingsSel = 0
                     if (!link.requestAgents()) notice = "手机未连接"
                 }
-                3 -> {
+                3 -> {                                     // 当前模型（只作用于当前激活智能体）
+                    settingsSub = "model"
+                    settingsSel = if (curModel.isBlank()) 0 else curModels.indexOf(curModel) + 1
+                    if (settingsSel < 0) settingsSel = 0
+                    if (!link.requestModels()) notice = "手机未连接"
+                }
+                4 -> {
                     settingsSub = "autoStop"
                     settingsSel = if (autoStop) 0 else 1
                 }
-                4 -> {
+                5 -> {
                     settingsSub = "keepOn"
                     settingsSel = if (keepOn) 0 else 1
                 }
                 else -> {
-                    // 第 6 项按配对状态切换：已配对 → 清除配对；未配对 → 选设备主动配对
+                    // 第 7 项按配对状态切换：已配对 → 清除配对；未配对 → 选设备主动配对
                     if (paired) {
                         settingsSub = "unpair"
                     } else {
@@ -506,6 +565,19 @@ class MainActivity : ComponentActivity() {
                     } else {
                         notice = "手机未连接"
                     }
+                }
+                settingsBack()
+            }
+            "model" -> {                                   // 选模型：0 = 智能体默认，其余 = curModels[sel-1]
+                val pick = if (settingsSel == 0) "" else curModels.getOrNull(settingsSel - 1)
+                if (pick == null) {
+                    settingsBack(); return
+                }
+                if (!link.setModel(pick)) {
+                    notice = "手机未连接"
+                } else {
+                    curModel = pick
+                    notice = "模型：" + pick.ifBlank { "智能体默认" }
                 }
                 settingsBack()
             }

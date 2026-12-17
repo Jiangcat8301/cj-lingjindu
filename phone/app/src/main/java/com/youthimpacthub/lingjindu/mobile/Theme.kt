@@ -17,6 +17,7 @@ class Palette(
     val text: Color, val muted: Color,
     val accent: Color, val accentStrong: Color, val accentText: Color, val onAccent: Color,
     val accent2: Color, val onAccent2: Color, val accent3: Color,
+    val accentOff: Color,
     val navBg: Color, val notch: Color, val glow: Color, val halo: Color,
 )
 
@@ -26,6 +27,7 @@ val DarkPalette = Palette(
     accent = Color(0xFFEA7C69), accentStrong = Color(0xFFB8492F), accentText = Color(0xFFEA7C69),
     onAccent = Color(0xFFFFFFFF), accent2 = Color(0xFF75CEAC), onAccent2 = Color(0xFF12251E),
     accent3 = Color(0xFF9088DA),
+    accentOff = Color(0xFF5A3D39),   // 发送键禁用态底色（不透明，不能用 alpha 否则漏背景）
     navBg = Color(0xE62E3142), notch = Color(0xFF000000),
     glow = Color(0x73EA7C69), halo = Color(0x29B8492F),
 )
@@ -36,6 +38,7 @@ val LightPalette = Palette(
     accent = Color(0xFFDB5F49), accentStrong = Color(0xFFB8492F), accentText = Color(0xFFC25440),
     onAccent = Color(0xFFFFFFFF), accent2 = Color(0xFF3FA37E), onAccent2 = Color(0xFF12251E),
     accent3 = Color(0xFF6C63C9),
+    accentOff = Color(0xFFC9ACA6),
     navBg = Color(0xE6FFFFFF), notch = Color(0xFFF6F5F9),
     glow = Color(0x52DB5F49), halo = Color(0x29B8492F),
 )

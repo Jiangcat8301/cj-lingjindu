@@ -24,7 +24,7 @@ class Link(
     private val ctx: android.content.Context,
     private val onState: (State) -> Unit,
     /** mine=true 是我说的（右对齐），false 是 agent 说的（左对齐）；ctx = 该会话上下文 token（0 = 未知） */
-    private val onText: (String, Boolean, Long, Long, Int) -> Unit,
+    private val onText: (String, Boolean, Long, Long, Int, List<String>) -> Unit,
     /** 一页更早的历史（旧→新）+ 是否还有更早的 + 该会话上下文 token */
     private val onHistory: (List<Proto.HistItem>, Boolean, Int) -> Unit,
     /** 手机上已注册的智能体列表：id → 名字 */
@@ -36,9 +36,15 @@ class Link(
     /** 手机让眼镜静默拍照（requestId 放在回复帧 T_PHOTO 里） */
     private val onTakePhoto: (Int) -> Unit = {},
     /** 手机推来图片消息小图：id / ts / base64（白底 alpha=亮度 PNG） */
-    private val onImage: (Long, Long, String) -> Unit = { _, _, _ -> },
+    private val onImage: (Long, Long, String, String) -> Unit = { _, _, _, _ -> },
     /** 手机推来人脸识别结果：图片消息 id / result（face.match|姓名 等） */
     private val onFace: (Long, String) -> Unit = { _, _ -> },
+    /** 当前激活智能体的模型清单 + 当前所选（空 = 智能体默认） */
+    private val onModels: (List<String>, String) -> Unit = { _, _ -> },
+    /** 手机删了哪些消息（message id） */
+    private val onDel: (List<Long>) -> Unit = {},
+    /** 手机卡信号格数（0..4；0 = 无信号/未获得） */
+    private val onSignal: (Int) -> Unit = {},
 ) {
     data class State(
         val connected: Boolean = false,
@@ -49,6 +55,8 @@ class Link(
         val message: String = "",
         /** 本次连接是否刚完成配对（首次连接，token 是新生成的） */
         val justPaired: Boolean = false,
+        /** 手机端当前激活智能体指定的模型（空 = 智能体默认），home 页显示 */
+        val model: String = "",
     )
 
     @Volatile private var out: DataOutputStream? = null
@@ -135,6 +143,7 @@ class Link(
             val phoneVersion = hello.optString("phoneVersion")
             val phoneName = hello.optString("phoneName")
             val agentName = hello.optString("agent")
+            val agentModel = hello.optString("model")
 
             // 配对凭证：本地没有就生成（首次配对），有就必须对上
             val stored = Pairing.token(ctx)
@@ -167,28 +176,32 @@ class Link(
 
             onState(State(true, phoneVersion, phoneName, agentName,
                 if (fresh != null) "已配对 ${phoneName.ifBlank { "手机" }}" else "已连接 ${phoneName.ifBlank { "手机" }}",
-                fresh != null))
+                fresh != null, agentModel))
 
             while (true) {
                 val frame = Proto.read(input)
                 when (frame.type) {
                     Proto.T_TEXT -> {
                         val j = JSONObject(String(frame.payload, Charsets.UTF_8))
-                        onText(j.optString("t"), false, j.optLong("id"), j.optLong("ts"), j.optInt("ctx"))
+                        onText(j.optString("t"), false, j.optLong("id"), j.optLong("ts"), j.optInt("ctx"), emptyList())
                     }
                     Proto.T_TEXT_ME -> {
                         val j = JSONObject(String(frame.payload, Charsets.UTF_8))
-                        onText(j.optString("t"), true, j.optLong("id"), j.optLong("ts"), 0)
+                        val fa = j.optJSONArray("files")
+                        val files = if (fa != null) (0 until fa.length()).map { fa.optString(it) } else emptyList()
+                        onText(j.optString("t"), true, j.optLong("id"), j.optLong("ts"), 0, files)
                     }
                     Proto.T_HISTORY -> {
                         val json = JSONObject(String(frame.payload, Charsets.UTF_8))
                         val arr = json.getJSONArray("items")
                         val items = (0 until arr.length()).map {
                             val t = arr.getJSONArray(it)
+                            val fa = if (t.length() > 6) t.optJSONArray(6) else null
                             Proto.HistItem(
                                 t.getLong(0), t.getString(1), t.getBoolean(2), t.optLong(3),
                                 if (t.length() > 4) t.optString(4) else "",
                                 if (t.length() > 5) t.optString(5) else "",
+                                if (fa != null) (0 until fa.length()).map { fa.optString(it) } else emptyList(),
                             )
                         }
                         onHistory(items, json.optBoolean("hasMore"), json.optInt("ctx"))
@@ -222,11 +235,28 @@ class Link(
                     Proto.T_TAKE_PHOTO -> onTakePhoto(frame.requestId)
                     Proto.T_IMAGE -> {
                         val j = JSONObject(String(frame.payload, Charsets.UTF_8))
-                        onImage(j.optLong("id"), j.optLong("ts"), j.optString("img"))
+                        onImage(j.optLong("id"), j.optLong("ts"), j.optString("img"), j.optString("kind"))
                     }
                     Proto.T_FACE -> {
                         val j = JSONObject(String(frame.payload, Charsets.UTF_8))
                         onFace(j.optLong("id"), j.optString("result"))
+                    }
+                    Proto.T_MODEL_LIST -> {
+                        val json = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        val arr = json.optJSONArray("models") ?: org.json.JSONArray()
+                        val list = (0 until arr.length()).mapNotNull { arr.optString(it).ifBlank { null } }
+                        onModels(list, json.optString("current"))
+                    }
+                    Proto.T_SIGNAL -> {
+                        val j = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        onSignal(j.optInt("level"))
+                    }
+                    Proto.T_DEL_MSG -> {
+                        val j = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        val arr = j.optJSONArray("ids")
+                        val ids = if (arr != null) (0 until arr.length()).map { arr.optLong(it) }
+                                  else listOf(j.optLong("id"))
+                        if (ids.isNotEmpty()) onDel(ids.filter { it > 0 })
                     }
                 }
             }
@@ -362,6 +392,33 @@ class Link(
             true
         } catch (t: Throwable) {
             Log.w(TAG, "setSession: $t")
+            out = null; connected = false
+            false
+        }
+    }
+
+    /** 问手机：当前激活智能体的模型清单 */
+    fun requestModels(): Boolean {
+        val o = out ?: return false
+        return try {
+            sendFrame(o, Proto.T_MODEL_LIST_REQ, 0, ByteArray(0))
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "requestModels: $t")
+            out = null; connected = false
+            false
+        }
+    }
+
+    /** 设置手机端当前激活智能体的模型（空 = 智能体默认） */
+    fun setModel(model: String): Boolean {
+        val o = out ?: return false
+        return try {
+            sendFrame(o, Proto.T_SET_MODEL, 0,
+                JSONObject().put("model", model).toString().toByteArray(Charsets.UTF_8))
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "setModel: $t")
             out = null; connected = false
             false
         }

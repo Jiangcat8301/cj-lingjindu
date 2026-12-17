@@ -7,9 +7,131 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **v0.2.0** (both apps `versionName` `0.2.0` / `versionCode` 8), published.
+The current version is **phone 0.4.7 / `versionCode` 12, glasses 0.3.5 / `versionCode` 10** (unreleased). The latest published release is v0.2.0.
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [v0.4.7] — 2026-12-17
+
+Both apps bumped: phone `versionName` `0.3.2` → `0.4.7`, `versionCode` 11 → 12; glasses `versionName` `0.3.0` → `0.3.5`, `versionCode` 9 → 10. Two new frames (25/26), `T_TEXT_ME` / `T_HISTORY` carry attachment file names, and the phone DB goes to v10 — **update both apps together**.
+
+### Added — Chat attachments and previews (both apps)
+
+- **Attachment bar above the phone composer**: photo / camera / file (file only appears once cloud staging is configured in Settings), multi-select;
+  the pending list shows one row per item (thumbnail or format icon + filename + size + delete X on the right); images go out as `image_url` data URLs.
+- **Attachment messages preview on both ends**: images show a thumbnail (still a monochrome grayscale thumb on the glasses); other files
+  (videos included) show one line — format icon + filename, ellipsised when long. Icons come from the iconfont shipped by 蒋老师
+  (`res/font/iconfont.ttf`, same extension map in `FileGlyph.kt` on both apps, 80+ extensions, generic fallback icon).
+- **Phone-sent messages (text / image / file) and the agent reply are pushed to the glasses chat in real time**
+  (previously only rounds started on the glasses were mirrored).
+- Fixed the "识别中" overlay sticking on user image bubbles (only shown while `faceTask` is set).
+
+### Added — Local copies, tap-to-open, disk accounting (phone)
+
+- Non-image files the user sends keep a local copy on the phone: `filesDir/face_img/a<msgId>_<i>_<original name>`; `message.attach` (DB v9) stores `[{n,p,b}]`.
+- Tapping a file row in a chat bubble opens it with the system app for that format (FileProvider + `MimeTypeMap`).
+- Deleting a session / clearing an agent's sessions / clearing all sessions / clearing history also removes the `a<id>_*` copies.
+- DB v10 adds `message.att_bytes`; all four disk-usage totals (session list, agent card, settings, agent stats) include the attachment copy bytes.
+
+### Added — Cloud staging and agent-returned media (phone + skill)
+
+- New Settings card "网盘暂存空间": explanation + "扫码授权" (QR payload `LJD-NETDISK:1|feishu|<app_id>|<app_secret>`); once verified it reads
+  "飞书网盘 yyyy.mm.dd 授权 [移除]"; credentials live in DataStore and the first auth auto-creates the `cj-lingjindu-temp` folder.
+- Sending with attachments uploads them to Feishu Drive and appends `[附件] <filename>|feishu:<file_token>` to the message text; the `lingjindu`
+  skill goes to 2.2.0 with new `scripts/gen-netdisk-qr.py` and `scripts/netdisk.py` (qr / pull / upload / upload-media with ffmpeg frame extraction),
+  synced to 6 profiles; SKILL.md now states "run `netdisk.py pull` first when you see the marker". Upload → pull → byte-identical → cloud file deleted verified end to end.
+- The phone parses `[媒体]` markers in agent replies → downloads from Feishu (with a first-frame thumbnail for video) → stores in DB (v8 `media_kind` /
+  `media_path`) → deletes the cloud file → pushes the thumbnail to the glasses (video shows a play triangle); video/image bubbles on the phone open the
+  system player / zoom view, audio shows a play button. **This path is compiled only; no real agent-returned media has been run yet.**
+
+### Added — Glasses home status (on-device)
+
+- New horizontal **battery icon** top right (positive nub on the left, filled by on-device percentage, `BatteryManager`, 15s refresh); while charging
+  (`EXTRA_PLUGGED != 0`) the fill dims to 35% and a bright lightning bolt is drawn inside the battery.
+- New **cellular signal bars** under the battery: four vertical bars ascending left to right, 24dp wide like the battery, top/bottom aligned with the
+  date/time; the phone pushes `T_SIGNAL` right after connecting and then every 15s (`cellSignalLevel` reads the active data SIM, 0 bars without
+  `READ_PHONE_STATE`); the phone manifest adds `READ_PHONE_STATE`.
+
+### Added — Chat experience (both apps)
+
+- Phone chat nav gains a switch icon + coral agent name on the left; tapping opens the registered agent list to switch; the model line is tappable and opens model selection.
+- Process-step folding on both ends: on the phone, rounds with steps show "请求耗时 Ns 展开/收起"; expanding lists each step (thinking… / tool: xxx);
+  collapsing keeps the bottom anchored, no auto-scroll when not at the bottom; new process rows / streaming drafts auto-scroll.
+- Phone chat bubble text is selectable/copyable (`SelectionContainer`).
+- Glasses gain `T_DEL_MSG=25`: delete a row by id (image too) with viewport anchoring instead of jumping to the bottom.
+- Unrecognised faces: phone shows a "放弃" button under the photo (deletes message + image, notifies glasses to drop the row); Settings face card shows
+  "未标识人脸：N 条" + "清空未标识人脸信息".
+- Glasses home gains 10dp spacing above the "问" line.
+
+### Changed — Protocol
+
+- `T_DEL_MSG=25` (phone→glasses: `{id}` delete one message), `T_SIGNAL=26` (phone→glasses: `{level:0..4}` phone cellular signal bars).
+- `T_TEXT_ME` payload gains `files` (array of non-image attachment file names); `T_HISTORY` item position 7 is the files array; `T_IMAGE` carries `kind` (image/video).
+
+## [v0.3.2] — 2026-12-16
+
+Both apps bumped: phone `versionName` `0.2.2` → `0.3.2`, `versionCode` 10 → 11; glasses `versionName` `0.2.0` → `0.3.0`, `versionCode` 8 → 9. Three new frames (22/23/24) and `HELLO` gains `model` — **update both apps together** (an old glasses app ignores unknown frames and loses model selection; an old phone app doesn't push models).
+
+### Added — Model selection (phone app)
+
+- **Per-agent LLM selection**: the agent card long-press menu gains "Choose LLM" (5-item menu); the dialog fetches the agent's
+  `GET /p/<profile>/api/model/options` live — only `is_current` providers, model names only, embedding models filtered out by
+  name (`embedding`, case-insensitive); first row "Agent default" (= send no `model`, use the profile default), the current one
+  marked "current", with loading / failure states. Stored in `agent.model` (DB v6 → v7, `ALTER TABLE agent ADD COLUMN model`).
+- **Agent card** gains a `模型 xxxx` line under LAN / WAN (shows "智能体默认" when unset).
+- **Chat page top bar**: same nav height; the right side becomes two right-aligned rows (ctx icon/label style, vertically centred):
+  model icon + current model name (ellipsis when long; `Ic.model` = the multi-subpath SVG from 蒋老师) over sending + context tokens.
+- **Every turn carries the agent's `model`** (`/v1/runs` and the `/v1/chat/completions` fallback; empty = omit); the face-sync
+  protocol phrase and the pairing self-intro reuse that agent's model too. Upstream rejections (403 / malformed / balance) fail
+  loudly — no silent fallback to the default.
+
+### Added — Model selection (glasses app)
+
+- **Home page** gains a `当前使用模型` line under "当前 AGENT" (plain text; "智能体默认" when unset).
+- **Settings page** gains "当前模型" below "当前智能体" (item 4, main list 6 → 7 items): the list is synced from the phone
+  (= the current active agent's list), first row "智能体默认"; picking one sets **the active agent's** model (same store as
+  the phone's choice for that agent).
+- **Model list sub-page**: the list follows the temple swipes (selected row kept near the 4th visible line); when the selected
+  name is too long (before confirming) it **scrolls horizontally** to show the full name (~40px/s, hold 2s at the end, back to
+  the start, repeat; static when it fits); the current entry is marked "当前".
+- The phone pushes "list + current" whenever it connects, when the phone changes the model, and after the glasses switch agent and re-handshake.
+
+### Added — Protocol
+
+- `T_MODEL_LIST_REQ=22` (glasses→phone: ask for the model list), `T_MODEL_LIST=23` (phone→glasses: `{models, current}`),
+  `T_SET_MODEL=24` (glasses→phone: set model, empty = agent default); `HELLO` gains `model` (the active agent's model).
+
+## [v0.2.2] — 2026-12-16
+
+Phone only: `versionName` `0.2.1` → `0.2.2`, `versionCode` 9 → 10. The glasses app is unchanged (still `0.2.0` / 8); the protocol is unchanged, so the two can be mixed.
+
+### Added — Phone app
+
+- **Text input panel on the chat page**: **tap the centre round button** in chat to open it (press-and-hold is still voice) — a full-width bottom sheet with a fixed 6-line input
+  (14u text / 1.45 line height, 145.8u tall, 14u side insets, 12u corners, `--control` fill) and the placeholder "输入消息… / Type a message…";
+  the centre button switches to a **paper-plane send** icon (Jiang's SVG → `Ic.send`), and while the input is empty the button uses the opaque dim `--accent-off` (not an overall opacity, which would leak the background) and refuses to send.
+  Sending uses the same path as voice (a new `sess-YYYYMMDD-HHmmss` session is created if none is active).
+- **Draft persistence**: 500ms debounced save to DataStore (`Prefs.chatDraft`), flushed immediately on collapse / page switch, cleared and keys deleted after sending, restored on reopen;
+  tapping anywhere outside the panel, another tab, sending, or switching pages collapses it.
+- **Panel geometry**: while active the panel is flush to the left / right / bottom edges (16u top corners), the tab row grows to 60u (40u icons centred, aligned with the button centre),
+  the round button sits 20u above the bottom and fully inside the panel, 10u between the input and the button top, panel height 247.8u (+ system safe area);
+  the chat list's bottom inset grows accordingly (~178u). **No open/close animation** (instant switch).
+
+### Changed — Phone app
+
+- **Long-press recording and other bottom actions are disabled while the panel is open**; the bottom safe area now uses `windowInsetsPadding(WindowInsets.navigationBars ∪ WindowInsets.ime)`,
+  fixing the extra ~18u added below the panel while the keyboard is up (it was stacking the navigation-bar inset on top of `imePadding`).
+
+## [v0.2.1] — 2026-12-16
+
+Phone only: `versionName` `0.2.0` → `0.2.1`, `versionCode` 8 → 9. The glasses app is unchanged (still `0.2.0` / 8); the protocol is unchanged, so the two can be mixed.
+
+### Changed — Phone app
+
+- **Recognize source menu reworked**: the old text dialog (title "Choose image source" + Cancel) is now an **orange-accent rounded icon panel** — no title, no Cancel, icon-only buttons ordered **camera / gallery / glasses** top to bottom (icons from the SVGs supplied by Jiang; `Icons.kt` gains `camera` / `album` / `glasses`; `FaceMenuRow` and the `face.pickTitle` strings are gone).
+  The panel is positioned from the nav "Recognize" button's window coordinates so the bottom **glasses button sits exactly on top of it** (finger doesn't move: tap again to shoot with the glasses); the glasses icon dims while the glasses are disconnected.
+- **Menu polish**: one 1u white-28% divider between each pair of buttons; open/close animates with fade + scale (140~160ms, origin at bottom centre so it unfolds upward from the glasses button; `MutableTransitionState` + `AnimatedVisibility`, so the `Popup` stays mounted until the exit animation finishes).
+- **Face result row in chat**: now a purple-accent (`--accent3`) rounded rectangle with white 12sp Medium text; matched name / no face found / recognition failed / the "Enroll face" button all share this chip.
 
 ## [v0.2.0] — 2026-12-16
 
