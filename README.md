@@ -30,8 +30,8 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 >
 > | 产物 | 平台 | 大小 | SHA-256 | 下载 |
 > | --- | --- | --- | --- | --- |
-> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 待填 | `待填` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-glasses-v0.5.7.apk) |
-> | 手机端 App | Android 11+ (arm64-v8a) | 待填 | `待填` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-phone-v0.5.7.apk) |
+> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `425021c5fde505c4b5f3ab84f6ed1def95a18f4516bfb64704621d32112df74e` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-glasses-v0.5.7.apk) |
+> | 手机端 App | Android 11+ (arm64-v8a) | 95.9 MB | `2819c6d25599536223873f6cc1f13d92aff1ec2dca2ddb7a014197f88ff1ac8c` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-phone-v0.5.7.apk) |
 >
 > 两个 APK 用**同一把签名密钥**（有效期 30 年），下载后直接安装即可，无需申请或配置任何签名；
 > v0.4.7 在 [releases/tag/v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7)、

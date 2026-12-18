@@ -33,8 +33,8 @@ the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | TBD | `TBD` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-glasses-v0.5.7.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | TBD | `TBD` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-phone-v0.5.7.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `425021c5fde505c4b5f3ab84f6ed1def95a18f4516bfb64704621d32112df74e` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-glasses-v0.5.7.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | 95.9 MB | `2819c6d25599536223873f6cc1f13d92aff1ec2dca2ddb7a014197f88ff1ac8c` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-phone-v0.5.7.apk) |
 >
 > Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
 > v0.4.7 is still at [releases/tag/v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7),
