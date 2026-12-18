@@ -14,8 +14,8 @@ android {
         applicationId = "com.youthimpacthub.lingjindu.mobile"
         minSdk = 30        // Android 11（2026-12-12 定：会话 SQLite + DataStore + 双语）
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.5.7"
+        versionCode = 15
+        versionName = "0.6.0"
         // 只打 arm64-v8a：sherpa-onnx 的 4 个 ABI 全带上 APK 会多 100MB
         ndk { abiFilters += "arm64-v8a" }
     }

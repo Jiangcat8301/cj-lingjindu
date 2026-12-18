@@ -200,8 +200,48 @@ object Net {
             }
         }
 
-    /** 一轮的结果：cancelled = 被 stop 掉了（没有回答，别当正常回复落库）；promptTokens = 本轮上下文长度 */
-    class RunResult(val text: String, val cancelled: Boolean, val promptTokens: Int = 0)
+    /**
+     * 回答审批 / 澄清（canonical 路径要求恰好 3 个字段）。
+     * 返回 null = 成功；否则为错误文案（含 HTTP 码与响应体）。generation < 0 表示旧式事件没带代号 → 不传该字段。
+     */
+    suspend fun runApproval(
+        base: String, key: String, runId: String,
+        promptId: String, generation: Int, choice: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("request_id", promptId).put("choice", choice)
+        if (generation >= 0) body.put("execution_generation", generation)
+        postControl(base, key, "$base/v1/runs/$runId/approval", body)
+    }
+
+    suspend fun runClarify(
+        base: String, key: String, runId: String,
+        promptId: String, generation: Int, answer: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("request_id", promptId).put("answer", answer)
+        if (generation >= 0) body.put("execution_generation", generation)
+        postControl(base, key, "$base/v1/runs/$runId/clarify", body)
+    }
+
+    private fun postControl(base: String, key: String, url: String, body: JSONObject): String? {
+        val c = open(url, key, "POST")
+        return try {
+            c.doOutput = true
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = c.responseCode
+            if (code in 200..299) null
+            else {
+                val err = try { c.errorStream?.use { it.readBytes().decodeToString() } ?: "" } catch (_: Throwable) { "" }
+                "HTTP $code $err".trim()
+            }
+        } catch (e: Throwable) {
+            e.message ?: "error"
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** 一轮的结果：cancelled = 被 stop 掉了（没有回答，别当正常回复落库）；promptTokens = 本轮上下文长度；error = run.failed / run.interrupted 的错误文案（空 = 正常） */
+    class RunResult(val text: String, val cancelled: Boolean, val promptTokens: Int = 0, val error: String = "")
 
     /** 读事件流直到 run.completed / run.cancelled；onDelta 逐段回调，工具事件回调只带 id 与工具名 */
     suspend fun runEvents(
@@ -210,6 +250,9 @@ object Net {
         onToolStart: (String, String) -> Unit = { _, _ -> },
         onToolComplete: (String, String) -> Unit = { _, _ -> },
         onFirstDelta: () -> Unit = {},
+        onApproval: (JSONObject) -> Unit = {},
+        onClarify: (JSONObject) -> Unit = {},
+        onSettled: (String) -> Unit = {},
     ): RunResult = withContext(Dispatchers.IO) {
         val c = open("$base/v1/runs/$runId/events", key, "GET")
         try {
@@ -217,6 +260,7 @@ object Net {
             val acc = StringBuilder()
             var out = ""
             var cancelled = false
+            var failed = ""
             var promptTokens = 0
             var sawDelta = false
             val reader = c.inputStream.bufferedReader()
@@ -245,14 +289,27 @@ object Net {
                         promptTokens = ev.optJSONObject("usage")?.optInt("input_tokens") ?: 0
                         break
                     }
-                    "run.cancelled", "run.failed", "run.interrupted" -> {
+                    "run.cancelled" -> {
                         cancelled = true
+                        break
+                    }
+                    "approval.request" -> onApproval(ev)
+                    "clarify.request" -> onClarify(ev)
+                    "approval.settled", "clarify.settled" ->
+                        ev.optString("prompt_id").ifBlank { ev.optString("request_id") }
+                            .takeIf { it.isNotBlank() }?.let { onSettled(it) }
+                    "run.failed", "run.interrupted" -> {
+                        // 失败/中断：错误文案透出（上游报错 / 网关中断 / 迭代预算用尽）；不当作 cancelled 静默
+                        out = ev.optString("output")
+                        failed = ev.optString("error")
+                            .ifBlank { ev.optString("turn_exit_reason") }
+                            .ifBlank { "run.failed" }
                         break
                     }
                 }
             }
-            if (out.isBlank() && !cancelled) out = acc.toString()
-            RunResult(out, cancelled, promptTokens)
+            if (out.isBlank() && !cancelled && failed.isBlank()) out = acc.toString()
+            RunResult(out, cancelled, promptTokens, failed)
         } finally {
             c.disconnect()
         }

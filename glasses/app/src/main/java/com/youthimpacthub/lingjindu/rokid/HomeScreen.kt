@@ -9,7 +9,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -41,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -50,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -254,17 +259,34 @@ private fun HomeClock() {
     }
 }
 
-/** 右上角横放电池图标：按电量百分比填充（本机 BatteryManager，每 15s 刷新一次）；正极小凸点在左 */
+/** 右上角横放电池图标：按电量百分比填充（本机 BatteryManager，事件驱动 + 30s 兜底）；正极小凸点在左 */
 @Composable
 private fun BatteryIcon() {
     val ctx = LocalContext.current
-    var pct by remember { mutableIntStateOf(readBatteryPct(ctx)) }
-    var charging by remember { mutableStateOf(readBatteryCharging(ctx)) }
+    var pct by remember { mutableIntStateOf(readBattery(ctx).first) }
+    var charging by remember { mutableStateOf(readBattery(ctx).second) }
+    // 插拔电源 / 电量变化即时刷新（Rokid 上 EXTRA_PLUGGED 可能恒为 0，靠 status 判定）
+    DisposableEffect(ctx) {
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val (p, ch) = readBattery(c)
+                pct = p
+                charging = ch
+            }
+        }
+        ContextCompat.registerReceiver(ctx, r, IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { try { ctx.unregisterReceiver(r) } catch (_: Throwable) {} }
+    }
     LaunchedEffect(Unit) {
         while (true) {
-            pct = readBatteryPct(ctx)
-            charging = readBatteryCharging(ctx)
-            delay(15000L)
+            val (p, ch) = readBattery(ctx)
+            pct = p
+            charging = ch
+            delay(30000L)      // 兜底轮询
         }
     }
     Canvas(Modifier.width(24.dp).height(12.dp)) {
@@ -336,16 +358,25 @@ private fun SignalBars(level: Int, modifier: Modifier = Modifier) {
     }
 }
 
-/** 是否接着电源（插着充电器就算，含充满涓流） */
-private fun readBatteryCharging(ctx: Context): Boolean = try {
-    val i = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
-    i != null && i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-} catch (_: Throwable) { false }
-
-private fun readBatteryPct(ctx: Context): Int = try {
-    val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-    bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
-} catch (_: Throwable) { 0 }
+/** 电量 + 充电态（sticky ACTION_BATTERY_CHANGED 一手数据）：plugged != 0 或 status == CHARGING(2)/FULL(5) */
+private fun readBattery(ctx: Context): Pair<Int, Boolean> = try {
+    val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    if (i == null) {
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100) to false
+    } else {
+        val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val pct = if (level >= 0 && scale > 0) level * 100 / scale else {
+            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+        }
+        val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        pct to (plugged || status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL)
+    }
+} catch (_: Throwable) { 0 to false }
 
 /** 一行操作说明：动作名亮绿，说明文字次级 */
 private fun opsLine(k1: String, v1: String, k2: String, v2: String): AnnotatedString =

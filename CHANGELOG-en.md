@@ -7,9 +7,61 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **phone 0.5.7 / `versionCode` 13, glasses 0.4.5 / `versionCode` 11** (released as v0.5.7).
+The current version is **phone 0.6.0 / `versionCode` 15, glasses 0.5.10 / `versionCode` 13** (v0.6.0 pending release).
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [v0.6.0] — 2026-12-18
+
+Both apps bumped: phone `versionName` `0.5.7` → `0.6.0`, `versionCode` 13 → 15; glasses `versionName` `0.4.5` → `0.5.10`, `versionCode` 11 → 13. One new frame (29 `T_AGENT_CHANGED`) — **update both apps together** to get "phone switches agent, glasses follow immediately"; an old glasses app ignores the new frame and everything else keeps working.
+
+### Added — Phone switches agent, glasses follow immediately (both apps)
+
+- New protocol frame `T_AGENT_CHANGED = 29` (phone→glasses, payload `{agent, model}`).
+  The phone sends it in `activateAgent()` **before** reconnecting; the glasses immediately clear the chat window,
+  reload the new agent's latest page and update the agent name / model (no longer waiting for the Bluetooth re-handshake).
+- Glasses `MainActivity` gains an `onAgentChanged` callback; `Link.kt` gains the parameter and dispatch.
+- The original reconnect-handshake path is kept (it still carries agent name / model); the two do not clear twice.
+
+### Fixed — Known defects (both apps)
+
+- **Phone chat no longer auto-scrolls to the bottom**: the old `atBottom = !listState.canScrollBackward` was defeated by the reverseLayout anchor shift when a new row is inserted at index 0 (firstVisibleItemIndex 0→1) → always read "not at bottom" → never scrolled.
+  Replaced with `followBottom`: only the user's own scroll (`isScrollInProgress` and not programmatic) updates whether we stick to the bottom; when new rows arrive and we are stuck → `animateScrollToItem(0)`. At bottom you see the newest; scrolled up you are not interrupted.
+- **Glasses on the home page got yanked to chat when the phone received a new message**: removed the two unconditional `page = "chat"` assignments in `MainActivity`'s `onText` / `onImage`; home's "last exchange" already recomputes from `lines`, so it refreshes by itself.
+  (Glasses-initiated voice / photo already set `page = "chat"` in `onDone` / `faceCapture`, unaffected.)
+- **Glasses home did not show "charging" when plugged in**: the old check only accepted `EXTRA_PLUGGED != 0` and polled every 15s;
+  now `plugged != 0 || status == CHARGING(2) || status == FULL(5)` (Rokid may report plugged=0), battery percentage prefers the sticky `EXTRA_LEVEL/EXTRA_SCALE`, and it is **event driven** (`DisposableEffect` + `ContextCompat.registerReceiver` on `ACTION_BATTERY_CHANGED` / `ACTION_POWER_CONNECTED` / `ACTION_POWER_DISCONNECTED`) with a 30s fallback poll.
+- **`run.failed` / `run.interrupted` are no longer silently swallowed (phone)**: `Net.runEvents` used to lump `run.failed` / `run.interrupted` with `run.cancelled`, storing nothing, showing nothing, pushing nothing to the glasses.
+  Now `run.cancelled` stays silent (user stopped it); `run.failed` / `run.interrupted` carry the error text (`error` / `turn_exit_reason`) into an error message in the store and push it to the glasses (any fallback `output` text is kept too).
+- **Steps of a stopped turn show "Cancelled" (phone)**: a turn that was superseded by a new message or stopped by a model switch used to leave a static "Thinking… Ns" row under the user message. Now `Db.cancelRunSteps(runId)` keeps only the first step of that run and marks it `cancelled`; the UI shows "Cancelled" (`progress.cancelled`).
+- **Phone session switch now syncs the glasses (phone)**: picking a session in the list / new session / deleting the current session also sends `T_SESSION_CHANGED` (previously only the glasses local command "new session" sent it) → the glasses clear the chat window and reload the current session's history.
+
+### Changed — Switching model while a request is in flight drops it (phone)
+
+- `setAgentModel()` now reuses "plan A" when `activeRunId` is set: `Net.runStop` + `sendGen++` +
+  `sending=false` + clear the stream draft + `progress=idle` + toast "Stopped the previous turn".
+  The glasses' settings model switch (`T_SET_MODEL`) goes through the same `setAgentModel`.
+
+### Added — Approval / clarify cards (phone chat)
+
+- `Net.runEvents` gained `approval.request` / `clarify.request` / `approval.settled` / `clarify.settled` callbacks;
+  on a request it inserts a `role = approval|clarify` message into the chat stream (content = JSON: `pid`, `gen`, `run`,
+  `base`, `command`, `description`, `choices` / `question`, `choices`, `multi`, `status`) — **stored in the chat DB for audit**.
+- **Approval card**: breathing border + slight scale animation while pending; shows description / command; four buttons
+  **Once / This session / Always / Deny** (filtered by the event's `choices`), mapped to `once/session/always/deny`;
+  sends `POST /v1/runs/{id}/approval` (`{request_id, execution_generation, choice}`). Resolved cards look different:
+  allowed = green border + "Allowed: Once", denied = red border + "Denied", expired = grey border + "Expired".
+- **Clarify card**: shows the question, each option on its own full-width row button (no truncation, wraps fully),
+  a single-line input below for another answer; bottom "Cancel" (sends empty `answer=""`) / "Send" (typed text wins,
+  otherwise the selected option), posts `POST /v1/runs/{id}/clarify`; resolved shows "Answered: xxx" or "Cancelled".
+- When a run ends (completed/cancelled/failed) or a `*.settled` event arrives, pending cards become "Expired".
+- The answered clarify card keeps the **full question + full answer** (answer on its own line).
+- **Glasses showing the same flow**: when an approval/clarify request arrives, the glasses chat shows "请在手机上审批 / 请在手机上澄清"; once answered or expired, the phone pushes the same message id again to update that row with the result (Allowed: Once / Denied / Expired / Answered: xxx / Cancelled); glasses history uses the same text.
+- shortcut: `multi_select` is treated as single-select (the clarify answer is one string); add multi-select if ever needed.
+
+### Known — still pending
+
+- Approval/clarify cards were verified on real devices with injected card rows + a mock endpoint (the real Hermes clarify tool / approval policy was never triggered); the rest of the v0.6.0 list passed on real devices too.
 
 ## [v0.5.7] — 2026-12-18
 
@@ -565,6 +617,7 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
+[v0.6.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0
 [v0.5.7]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7
 [v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5
 [v0.1.4]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4

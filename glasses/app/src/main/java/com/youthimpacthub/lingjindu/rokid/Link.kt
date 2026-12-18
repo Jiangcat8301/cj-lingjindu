@@ -49,6 +49,8 @@ class Link(
     private val onNotice: (String) -> Unit = {},
     /** 手机端会话变了（本地指令「新会话」）→ 眼镜清窗口重拉 */
     private val onSessionChanged: () -> Unit = {},
+    /** 手机端当前智能体变了（含手机端切 agent）→ 眼镜清窗口重拉并换名字/模型 */
+    private val onAgentChanged: (agent: String, model: String) -> Unit = { _, _ -> },
 ) {
     data class State(
         val connected: Boolean = false,
@@ -268,6 +270,10 @@ class Link(
                         if (txt.isNotBlank()) onNotice(txt)
                     }
                     Proto.T_SESSION_CHANGED -> onSessionChanged()
+                    Proto.T_AGENT_CHANGED -> {
+                        val j = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        onAgentChanged(j.optString("agent"), j.optString("model"))
+                    }
                 }
             }
         } catch (t: Throwable) {

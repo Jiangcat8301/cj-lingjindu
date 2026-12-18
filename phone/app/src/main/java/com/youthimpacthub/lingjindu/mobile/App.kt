@@ -300,11 +300,8 @@ class AppState(private val ctx: Context) {
         },
         onSetAgent = { id ->
             if (id.isNotBlank()) {
-                // 不能在读帧线程里直接换 agent：activateAgent 会重连（要中断当前 worker），
-                // 那会把正在跑的这个线程自己打断 → 换成后台线程做
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    activateAgent(id)
-                }
+                // UI 状态要在主线程刷（activateAgent 会改 Compose 状态并重连）
+                ui { activateAgent(id) }
             }
         },
         onUnpair = {
@@ -594,6 +591,7 @@ class AppState(private val ctx: Context) {
         } else {
             db.messagesBefore(sid, before, count)
         }
+        // 审批/澄清卡片给眼镜的文案：请求「请在手机上审批/澄清」，已答则是结果
         val items = rows.map { m ->
             var img = ""
             if (m.imgPath.isNotBlank()) {
@@ -602,7 +600,8 @@ class AppState(private val ctx: Context) {
                     img = android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
                 }
             }
-            Proto.HistItem(m.id, m.content, m.role == "user", m.ts, img, m.faceResult, attachFilesFrom(m.attach))
+            val text = if (m.role == "approval" || m.role == "clarify") controlText(m) else m.content
+            Proto.HistItem(m.id, text, m.role == "user", m.ts, img, m.faceResult, attachFilesFrom(m.attach))
         }
         return items to hasMore
     }
@@ -1163,6 +1162,7 @@ class AppState(private val ctx: Context) {
         if (cur) {
             newSessionPending = true
             messageOf(null)
+            if (glassesConnected) link.sendSessionChanged()
         }
         refreshSessions()
     }
@@ -1191,12 +1191,14 @@ class AppState(private val ctx: Context) {
         newSessionPending = false
         messageOf(id)
         drawer = false
+        if (glassesConnected) link.sendSessionChanged()
     }
 
     fun newSession() {
         newSessionPending = true       // 下一条消息建新 session
         messageOf(null)
         drawer = false
+        if (glassesConnected) link.sendSessionChanged()
     }
 
     /**
@@ -1274,8 +1276,28 @@ class AppState(private val ctx: Context) {
         }
     }
 
-    /** 设置某个智能体的模型（空串 = 智能体默认）。 */
+    /** 设置某个智能体的模型（空串 = 智能体默认）。在飞请求 → 直接放弃。 */
     fun setAgentModel(id: String, model: String) {
+        // 在飞请求直接放弃（同 send() 的方案 A：停 run + 代次 +1，旧回调不再改状态/落库）
+        val runId = activeRunId
+        val base = activeRunBase
+        if (runId != null && base != null) {
+            activeRunId = null
+            activeRunBase = null
+            ++sendGen
+            sending = false
+            streamText = ""
+            streamSid = null
+            link.sendProgress("idle")
+            active?.let { a ->
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    Net.runStop(base, a.key, runId)
+                }
+            }
+            db.cancelRunSteps(runId)
+            sessionId?.let { steps = db.steps(it) }
+            toast = t("chat.stopped", lang)
+        }
         db.setAgentModel(id, model)
         agents = db.agents()
         active = agents.firstOrNull { it.active }
@@ -1305,8 +1327,107 @@ class AppState(private val ctx: Context) {
         sessionId = null
         newSessionPending = false       // 换 agent = 直接落到这个 agent 最近的会话（没有就是新会话）
         refreshSessions()
+        // 先通知眼镜（立即清窗重拉，不等重连），再重连握手对齐 agent 名 / 模型
+        if (glassesConnected) link.sendAgentChanged(active?.label ?: "", active?.model ?: "")
         // 换 agent 后要重新握手，否则眼镜还以为旧 agent 在位（agent 名是握手时带过去的）
         syncAgentToGlasses()
+    }
+
+    /** 眼镜端显示的审批/澄清卡片文案：请求 = 「请在手机上审批/澄清」；结果 = 允许/拒绝/失效/已回答/已取消 */
+    fun controlText(m: Msg): String {
+        val o = try { org.json.JSONObject(m.content) } catch (_: Throwable) { return "" }
+        val status = o.optString("status", "pending")
+        if (m.role == "approval") {
+            return when (status) {
+                "pending", "sending" -> t("gl.approvalPending", lang)
+                "allowed" -> t("approval.allowed", lang) + "：" +
+                    t("approval." + o.optString("answer").ifBlank { "once" }, lang)
+                "denied" -> t("approval.denied", lang)
+                else -> t("approval.expired", lang)
+            }
+        }
+        val ans = o.optString("answer")
+        return when {
+            status == "pending" || status == "sending" -> t("gl.clarifyPending", lang)
+            ans.isBlank() -> t("clarify.cancelled", lang)
+            else -> t("clarify.answered", lang) + "：" + ans
+        }
+    }
+
+    /** 把某张卡片的最新文案推给眼镜（同 id 会更新眼镜 chat 里那一行） */
+    private fun pushControlToGlasses(sid: String, id: Long) {
+        val m = db.messages(sid).firstOrNull { it.id == id } ?: return
+        link.sendText(controlText(m), 0, m.id, m.ts)
+    }
+
+    /**
+     * 回答审批 / 澄清卡片（value = 审批的 choice 或澄清的 answer）。
+     * 写库 → 调 /v1/runs/{id}/approval|clarify → 更新卡片状态（allowed/denied/answered）。
+     */
+    fun answerControl(m: Msg, value: String) {
+        val sid = sessionId ?: return
+        val o = try { org.json.JSONObject(m.content) } catch (_: Throwable) { return }
+        if (o.optString("status") != "pending") return
+        val a = active ?: return
+        val kind = o.optString("kind")
+        val base = o.optString("base").ifBlank { a.base }
+        val pid = o.optString("pid")
+        val runId = o.optString("run")
+        val gen = o.optInt("gen", -1)
+        if (pid.isBlank() || runId.isBlank()) return
+        o.put("status", "sending")
+        db.setMessageContent(m.id, o.toString())
+        ui { if (sessionId == sid) messages = db.messages(sid) }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val err = if (kind == "approval") Net.runApproval(base, a.key, runId, pid, gen, value)
+                      else Net.runClarify(base, a.key, runId, pid, gen, value)
+            if (err == null) {
+                o.put("status", when {
+                    kind != "approval" -> "answered"
+                    value == "deny" -> "denied"
+                    else -> "allowed"
+                })
+                o.put("answer", value)
+            } else {
+                o.put("status", "pending")
+                ui { toast = t("control.failed", lang) + err }
+            }
+            db.setMessageContent(m.id, o.toString())
+            if (glassesConnected) pushControlToGlasses(sid, m.id)
+            ui { if (sessionId == sid) messages = db.messages(sid) }
+        }
+    }
+
+    /** 一轮结束（正常/取消/失败）时，把本轮还在挂的审批/澄清卡片标失效。 */
+    private fun expireControlCards(sid: String, runId: String) {
+        var changed = false
+        db.messages(sid).forEach { m ->
+            if (m.role != "approval" && m.role != "clarify") return@forEach
+            val o = try { org.json.JSONObject(m.content) } catch (_: Throwable) { return@forEach }
+            if (o.optString("run") == runId && o.optString("status") == "pending") {
+                o.put("status", "expired")
+                db.setMessageContent(m.id, o.toString())
+                if (glassesConnected) pushControlToGlasses(sid, m.id)
+                changed = true
+            }
+        }
+        if (changed) ui { if (sessionId == sid) messages = db.messages(sid) }
+    }
+
+    /** 服务端 settled 事件（超时 / 其它客户端回答）：还挂着的卡片标失效。 */
+    private fun settleControlCard(sid: String, pid: String) {
+        var changed = false
+        db.messages(sid).forEach { m ->
+            if (m.role != "approval" && m.role != "clarify") return@forEach
+            val o = try { org.json.JSONObject(m.content) } catch (_: Throwable) { return@forEach }
+            if (o.optString("pid") == pid && o.optString("status") == "pending") {
+                o.put("status", "expired")
+                db.setMessageContent(m.id, o.toString())
+                if (glassesConnected) pushControlToGlasses(sid, m.id)
+                changed = true
+            }
+        }
+        if (changed) ui { if (sessionId == sid) messages = db.messages(sid) }
     }
 
     /** 重新握手把当前 agent 的显示名带给眼镜（换 agent / 改别名后调）。 */
@@ -1879,6 +2000,7 @@ class AppState(private val ctx: Context) {
         // 方案 A：上一条还在跑 → 停掉它，丢旧答案，这条重新开一轮
         activeRunId?.let { old ->
             activeRunBase?.let { Net.runStop(it, a.key, old) }
+            db.cancelRunSteps(old)
             toast = t("chat.stopped", lang)
         }
         val gen = ++sendGen        // 被停掉的那条 send 回来时不许再改状态 / 落库
@@ -1987,8 +2109,49 @@ class AppState(private val ctx: Context) {
                             pushSteps()
                             if (openTools.isEmpty()) startThinking()
                         },
+                        // 审批 / 澄清请求 → 在 chat 里插一张卡片消息（role = approval / clarify，content = JSON）
+                        onApproval = { ev ->
+                            val o = org.json.JSONObject()
+                                .put("pid", ev.optString("prompt_id").ifBlank { ev.optString("request_id") })
+                                .put("gen", ev.optInt("execution_generation", -1))
+                                .put("run", run.runId)
+                                .put("base", base)
+                                .put("kind", "approval")
+                                .put("command", ev.optString("command"))
+                                .put("description", ev.optString("description"))
+                                .put("choices", ev.optJSONArray("choices")
+                                    ?: org.json.JSONArray().put("once").put("session").put("always").put("deny"))
+                                .put("status", "pending")
+                            val cid = db.addMessage(sid, "approval", o.toString())
+                            if (glassesConnected) pushControlToGlasses(sid, cid)
+                            ui { if (sessionId == sid) messages = db.messages(sid) }
+                        },
+                        onClarify = { ev ->
+                            val o = org.json.JSONObject()
+                                .put("pid", ev.optString("prompt_id").ifBlank { ev.optString("request_id") })
+                                .put("gen", ev.optInt("execution_generation", -1))
+                                .put("run", run.runId)
+                                .put("base", base)
+                                .put("kind", "clarify")
+                                .put("question", ev.optString("question"))
+                                .put("choices", ev.optJSONArray("choices") ?: org.json.JSONArray())
+                                .put("multi", ev.optBoolean("multi_select", false))
+                                .put("status", "pending")
+                            val cid = db.addMessage(sid, "clarify", o.toString())
+                            if (glassesConnected) pushControlToGlasses(sid, cid)
+                            ui { if (sessionId == sid) messages = db.messages(sid) }
+                        },
+                        onSettled = { pid -> settleControlCard(sid, pid) },
                     )
-                    if (!r.cancelled) {
+                    if (r.error.isNotBlank()) {
+                        // run.failed / run.interrupted：错误落库并推眼镜（不再静默吞掉）
+                        val msg = listOf(t("chat.failed", lang) + tf(r.error, lang), r.text.trim())
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n")
+                        if (gen == sendGen) replyId = db.addMessage(sid, "error", msg)
+                    } else if (r.cancelled) {
+                        db.cancelRunSteps(run.runId)
+                    } else {
                         val markers = mediaMarkers.findAll(r.text).toList()
                         val clean = if (markers.isNotEmpty() && netdiskReady)
                             mediaMarkers.replace(r.text, "").replace(Regex("\n{3,}"), "\n\n").trim()
@@ -2016,6 +2179,7 @@ class AppState(private val ctx: Context) {
                         }
                     }
                 } finally {
+                    expireControlCards(sid, run.runId)
                     closeThinking()
                     closeTools()
                     if (activeRunId == run.runId) {      // 已被新一条接管就别清

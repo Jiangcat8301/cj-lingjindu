@@ -308,7 +308,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
 
     fun sessions(agentId: String): List<Session> = readableDatabase.rawQuery(
         "SELECT s.id, s.agent_id, s.updated_at, " +
-            "IFNULL((SELECT content FROM message WHERE session_id=s.id ORDER BY id DESC LIMIT 1),''), " +
+            "IFNULL((SELECT content FROM message WHERE session_id=s.id AND role IN ('user','assistant','error') ORDER BY id DESC LIMIT 1),''), " +
             "s.ctx_tokens, " +
             "IFNULL((SELECT SUM(LENGTH(CAST(m.content AS BLOB)) + m.img_bytes + m.att_bytes) FROM message m WHERE m.session_id=s.id),0) " +
             "FROM session s WHERE s.agent_id=? ORDER BY s.updated_at DESC",
@@ -429,6 +429,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
             "UPDATE message SET media_kind=?, media_path=? WHERE id=?",
             arrayOf<Any>(kind, path, id),
         )
+
+    /** 覆盖一条消息的内容（审批/澄清卡片状态更新用）。 */
+    fun setMessageContent(id: Long, content: String) =
+        writableDatabase.execSQL("UPDATE message SET content=? WHERE id=?", arrayOf<Any>(content, id))
 
     /** 写入人脸识别结果（按任务 id 找消息）。 */
     fun setFaceResult(taskId: String, result: String) =
@@ -555,6 +559,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
     /** 步骤结束：写回耗时（ms）。 */
     fun finishStep(id: Long, durationMs: Long) =
         writableDatabase.execSQL("UPDATE step SET duration_ms=? WHERE id=?", arrayOf<Any>(durationMs, id))
+
+    /** 被停掉的一轮：只留第一条步骤并标成 cancelled（UI 显示「已取消」），其余步骤删掉。 */
+    fun cancelRunSteps(runId: String) {
+        val keep = readableDatabase.rawQuery(
+            "SELECT MIN(id) FROM step WHERE run_id=?", arrayOf(runId),
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L }
+        if (keep <= 0L) return
+        writableDatabase.execSQL("UPDATE step SET kind='cancelled' WHERE id=?", arrayOf<Any>(keep))
+        writableDatabase.execSQL("DELETE FROM step WHERE run_id=? AND id<>?", arrayOf<Any>(runId, keep))
+    }
 
     /** 本轮最终回复落库后，把该 run 的步骤挂到这条 assistant 消息上。 */
     fun linkSteps(runId: String, messageId: Long) =

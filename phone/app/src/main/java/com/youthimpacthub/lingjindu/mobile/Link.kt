@@ -357,6 +357,13 @@ class Link(
     /** 当前会话变了（本地指令「新会话」）：眼镜端清窗口并重拉历史 */
     fun sendSessionChanged(): Boolean = sendFrame(Proto.T_SESSION_CHANGED, 0, ByteArray(0))
 
+    /** 当前智能体变了：眼镜端立刻清窗重拉（不等重连握手），并更新 agent 名 / 模型 */
+    fun sendAgentChanged(agent: String, model: String = ""): Boolean =
+        sendFrame(
+            Proto.T_AGENT_CHANGED, 0,
+            JSONObject().put("agent", agent).put("model", model).toString().toByteArray(Charsets.UTF_8),
+        )
+
     private fun sendFrame(type: Int, requestId: Int, payload: ByteArray): Boolean {
         val o = out ?: return false
         return try {

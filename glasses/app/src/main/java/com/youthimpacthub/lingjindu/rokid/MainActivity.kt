@@ -170,7 +170,7 @@ class MainActivity : ComponentActivity() {
                     if (!mine) runStartMs = 0L
                 }
                 History.save(this, lines)          // 持久化：重启后 home 的「问」还在
-                page = "chat"; notice = ""
+                notice = ""
                 if (!mine) {
                     waiting = false
                     progressPhase = ""
@@ -236,7 +236,6 @@ class MainActivity : ComponentActivity() {
                     }
                     History.save(this, lines)
                     notice = ""
-                    page = "chat"
                     waiting = false        // 收到图 = 这一轮有回音了（本地指令「人脸识别」走这里）
                     // 缩略图让最后一条变高：已在底部就重新顶到底，否则新内容被挤出视口
                     if (chatAtBottom) scrollToBottomCmd++
@@ -282,6 +281,21 @@ class MainActivity : ComponentActivity() {
                     page = "chat"
                     waiting = false      // 本地指令没有 agent 回复 → 别一直转圈
                     notice = ""
+                }
+            },
+            onAgentChanged = { agent, model ->
+                runOnUiThread {
+                    // 手机端切了智能体 → 不等重连握手，立刻清窗重拉并换名字/模型
+                    if (agent.isNotBlank()) {
+                        linkState = linkState.copy(agentName = agent, model = model)
+                        chatAgent = agent
+                        curModel = model
+                        curModels = emptyList()
+                        clearChat()
+                        historyReplace = true
+                        if (!link.requestHistory(0L)) chatAgent = ""
+                        notice = ""
+                    }
                 }
             },
         )

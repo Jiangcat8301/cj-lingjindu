@@ -5,8 +5,66 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **手机端 0.5.7 / `versionCode` 13，眼镜端 0.4.5 / `versionCode` 11**（已发布 v0.5.7）。
+当前版本 **手机端 0.6.0 / `versionCode` 15，眼镜端 0.5.10 / `versionCode` 13**（待发布 v0.6.0）。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
+
+## [v0.6.0] — 2026-12-18
+
+两端都 bump：手机端 `versionName` `0.5.7` → `0.6.0`，`versionCode` 13 → 15；眼镜端 `versionName` `0.4.5` → `0.5.10`，`versionCode` 11 → 13。协议新增 1 帧（29 `T_AGENT_CHANGED`）——**两端一起更新**才能得到「手机切 agent 眼镜立刻跟随」；旧眼镜端忽略新帧不影响其它功能。
+
+### Added — 手机切智能体，眼镜端立刻跟随（两端）
+
+- 新增协议帧 `T_AGENT_CHANGED = 29`（手机 → 眼镜，载荷 `{agent, model}`）。
+  手机端 `activateAgent()` 在重连握手**之前**发这一帧，眼镜端收到立即清空 chat 窗口、
+  重拉新 agent 的最新一页、更新当前 agent 名与模型（不再等蓝牙重连握手「间接」察觉）。
+- 眼镜端 `MainActivity` 新增 `onAgentChanged` 回调；`Link.kt` 新增 `onAgentChanged` 参数与分发。
+- 保留原来的重连握手路径（仍然会带来 agent 名 / 模型），两者不会重复清窗。
+
+### Fixed — 若干已知缺陷（两端）
+
+- **手机 chat 页新消息不再自动滚到底**：原 `atBottom = !listState.canScrollBackward` 在 reverseLayout 列表新行插到 index 0 时会被 LazyColumn 的首项锚定（index 0→1）误判成「不在页底」→ 永远不滚。
+  改为 `followBottom`：只在用户自己滚动（`isScrollInProgress` 且非程序滚动）时更新是否贴底；新行到来时若贴底 → `animateScrollToItem(0)`。行为：在页底就看最新，翻上去就不打扰。
+- **眼镜停在 home 页时，手机收到新消息会把眼镜拽到 chat 页**：`MainActivity` 的 `onText` / `onImage` 里去掉两处无条件的 `page = "chat"`；home 页的「最后对话 / 上一个问题」本来就从 `lines` 重算，会自动刷新。
+  （眼镜自己发语音/拍照本来就在 `onDone` / `faceCapture` 里设 `page = "chat"`，不受影响。）
+- **眼镜 home 插上电源电量不显示「充电中」**：原判定只认 `EXTRA_PLUGGED != 0` 且 15s 轮询；
+  改为 `plugged != 0 || status == CHARGING(2) || status == FULL(5)`（Rokid 上 plugged 可能恒为 0），
+  电量百分比优先用 sticky 的 `EXTRA_LEVEL/EXTRA_SCALE`，并改为**事件驱动**（`DisposableEffect` + `ContextCompat.registerReceiver` 监听 `ACTION_BATTERY_CHANGED` / `ACTION_POWER_CONNECTED` / `ACTION_POWER_DISCONNECTED`）+ 30s 兜底轮询。
+- **`run.failed` / `run.interrupted` 不再被静默吞掉（手机端）**：`Net.runEvents` 此前把
+  `run.failed` / `run.interrupted` 和 `run.cancelled` 一视同仁当 cancelled，不落库、不提示、不推眼镜。
+  现在区分：`run.cancelled` 仍静默（主动停掉）；`run.failed` / `run.interrupted` 带错误文案
+  （`error` / `turn_exit_reason`）落库成 error 消息并推眼镜（伴随的 `output` 兜底文案若有不丢）。
+- **停掉的一轮过程行显示「已取消」（手机端）**：被新消息顶掉 / 切模型停 run 的那一轮，原来会在用户消息下
+  留一行静态的「思考中…… Ns」。现在 `Db.cancelRunSteps(runId)` 把该轮步骤只留第一条并标成 `cancelled`，
+  UI 显示「已取消」（`progress.cancelled`）。
+- **手机切换会话，眼镜端同步跟随（手机端）**：会话列表点选会话 / 新建会话 / 删除当前会话时也发
+  `T_SESSION_CHANGED`（原来只有眼镜本地指令「新会话」会发）→ 眼镜清空 chat 窗口并重拉当前会话历史。
+
+### Changed — 手机 chat 页在飞时切换模型 → 直接放弃在飞请求（手机端）
+
+- `setAgentModel()` 在 `activeRunId` 非空时复用「方案 A」：`Net.runStop` + `sendGen++` +
+  `sending=false` + 清流式草稿 + `progress=idle` + toast「已停掉上一条指令」。
+  眼镜端设置页切模型（`T_SET_MODEL`）走同一个 `setAgentModel`，同样生效。
+
+### Added — 审批 / 澄清卡片（手机端 chat 页）
+
+- `Net.runEvents` 新增 `approval.request` / `clarify.request` / `approval.settled` / `clarify.settled` 事件回调；
+  收到请求在 chat 消息流里插一条 `role = approval|clarify` 的消息（content = JSON：`pid`、`gen`、`run`、`base`、
+  `command`、`description`、`choices` / `question`、`choices`、`multi`、`status`），**落 chat 数据库便于审计**。
+- **审批卡片**：pending 时边框呼吸 + 轻微缩放动画；显示 description / command；底部 4 个按钮
+  **单次 / 本会话 / 永久 / 拒绝**（按事件 `choices` 裁剪，只有服务端允许的才出现），对应 `once/session/always/deny`；
+  点了发 `POST /v1/runs/{id}/approval`（`{request_id, execution_generation, choice}`），
+  完成后卡片变样：允许 = 绿色边框 +「已允许：单次」，拒绝 = 红色边框 +「已拒绝」，超时/失效 = 灰边框「已失效」。
+- **澄清卡片**：显示 question，每个选项独占一行按钮（不缩字，自动换行完整显示），
+  下方单行输入框可填其它回复；底部「取消」（等效空回复 `answer=""`）/「发送」（输入框有字优先，否则用选中项），
+  发 `POST /v1/runs/{id}/clarify`；完成后显示「已回答：xxx」或「已取消」。
+- 一轮结束（正常/取消/失败）或收到 `*.settled` 时，仍挂着的卡片标「已失效」。
+- 澄清卡片完成后保留**完整问题 + 完整回答**（回答单独一行显示）。
+- **眼镜端同步显示**：收到审批/澄清请求时眼镜 chat 显示一行「请在手机上审批 / 请在手机上澄清」；手机答完/失效后用同一消息 id 把该行更新成结果（已允许：单次 / 已拒绝 / 已失效 / 已回答：xxx / 已取消），眼镜拉历史也走同一文案。
+- shortcut: `multi_select` 按单选处理（clarify 答案当单个字符串），真有多选场景再做。
+
+### Known — 仍待做
+
+- 审批/澄清卡片真机验证用的是注入卡片 + mock 端点（真实 Hermes clarify 工具 / 审批策略没真触发过）；v0.6.0 其余项目已在真机过。
 
 ## [v0.5.7] — 2026-12-18
 
@@ -489,6 +547,7 @@ v0.1.1 之后的工作：两端 `versionName` 统一升到 `0.1.3`，`versionCod
 - 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
   与同名 AIUI 版是两套实现，别混。
 
+[v0.6.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0
 [v0.5.7]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7
 [v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5
 [v0.1.4]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4

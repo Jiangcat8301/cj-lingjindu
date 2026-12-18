@@ -3,6 +3,11 @@ package com.youthimpacthub.lingjindu.mobile
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,7 +46,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +63,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -248,11 +253,24 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                             if (last >= rows.size - 3 && window < msgs.size) window += PAGE
                         }
                 }
-                // 是否停在底部（reverseLayout：index 0 在底部 → !canScrollBackward）
-                val atBottom by remember { derivedStateOf { !listState.canScrollBackward } }
-                // 过程行 / 新消息出现 → 只在底部时自动滚到底；折叠（行数减少）时不拉
+                // 是否贴着页底（reverseLayout：index 0 在底部）。
+                // 不能直接读 !canScrollBackward 判断：新行插到 index 0 时 LazyColumn 会锚定旧首项
+                // （firstVisibleItemIndex 0→1）→ canScrollBackward 变 true，会被误判成「不在页底」。
+                // 只用「用户自己在滚」那一刻的底部状态更新 followBottom；新行插入不算。
+                var followBottom by remember(state.sessionId) { mutableStateOf(true) }
+                var autoScroll by remember { mutableStateOf(false) }
+                LaunchedEffect(listState) {
+                    // autoScroll 一起进 snapshotFlow：程序滚动期间的读数一律忽略（含复位后的重发）
+                    snapshotFlow { Triple(listState.isScrollInProgress, !listState.canScrollBackward, autoScroll) }
+                        .collect { (scrolling, bottom, auto) ->
+                            if (scrolling && !auto) followBottom = bottom
+                        }
+                }
                 LaunchedEffect(rows.size, msgs.size) {
-                    if (atBottom && rows.isNotEmpty()) listState.animateScrollToItem(0)
+                    if (followBottom && rows.isNotEmpty()) {
+                        autoScroll = true
+                        try { listState.animateScrollToItem(0) } finally { autoScroll = false }
+                    }
                 }
                 // 右侧细滚动条（Compose 的 LazyColumn 默认没有滚动条）
                 ChatScrollBar(
@@ -395,8 +413,212 @@ private fun TimeStamp(text: String, center: Boolean) {
     }
 }
 
+/** 审批卡片：pending 时呼吸动画强调；底部 4 个按钮（once/session/always/deny）；处理完卡片有视觉区分 */
+@Composable
+private fun ApprovalCard(m: Msg, state: AppState) {
+    val p = LocalPalette.current
+    val o = remember(m.content) { try { org.json.JSONObject(m.content) } catch (_: Throwable) { org.json.JSONObject() } }
+    val status = o.optString("status", "pending")
+    val answer = o.optString("answer")
+    val pending = status == "pending"
+    val allowed = status == "allowed"
+    val denied = status == "denied"
+    val trans = rememberInfiniteTransition(label = "approval-pulse")
+    val pulse by trans.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse",
+    )
+    val border = when {
+        allowed -> p.accent2
+        denied -> p.accentText
+        pending -> p.accent
+        else -> p.line
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 8.u())
+            .graphicsLayer {
+                if (pending) {
+                    scaleX = 1f + 0.012f * pulse
+                    scaleY = 1f + 0.012f * pulse
+                }
+            }
+            .clip(RoundedCornerShape(14.u())).background(p.surface)
+            .border(
+                width = if (pending) 2.u() else 1.u(),
+                color = border.copy(alpha = if (pending) 0.45f + 0.55f * pulse else 1f),
+                shape = RoundedCornerShape(14.u()),
+            )
+            .padding(12.u()),
+    ) {
+        Text(
+            t("approval.title", state.lang),
+            color = if (allowed) p.accent2 else if (denied) p.accentText else p.accent,
+            fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        )
+        val desc = o.optString("description")
+        if (desc.isNotBlank()) {
+            Spacer(Modifier.height(6.u()))
+            Text(desc, color = p.text, fontSize = 13.sp)
+        }
+        val cmd = o.optString("command")
+        if (cmd.isNotBlank()) {
+            Spacer(Modifier.height(6.u()))
+            Text(
+                cmd, color = p.text, fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.u()))
+                    .background(p.control).padding(horizontal = 8.u(), vertical = 6.u()),
+            )
+        }
+        Spacer(Modifier.height(10.u()))
+        if (pending || status == "sending") {
+            val avail = o.optJSONArray("choices")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { c -> c.isNotBlank() } }
+            } ?: listOf("once", "session", "always", "deny")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.u())) {
+                listOf("once", "session", "always", "deny").filter { it in avail }.forEach { c ->
+                    val isDeny = c == "deny"
+                    Box(
+                        Modifier.weight(1f).height(34.u())
+                            .clip(RoundedCornerShape(8.u()))
+                            .background(if (isDeny) p.control else p.accent.copy(alpha = 0.22f))
+                            .clickable(enabled = pending) { state.answerControl(m, c) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            t("approval.$c", state.lang),
+                            color = if (isDeny) p.accentText else p.accent,
+                            fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+            if (status == "sending") {
+                Spacer(Modifier.height(6.u()))
+                Text(t("approval.sending", state.lang), color = p.muted, fontSize = 11.sp)
+            }
+        } else {
+            val label = when {
+                allowed -> t("approval.allowed", state.lang) +
+                    (if (answer.isNotBlank()) "：" + t("approval.$answer", state.lang) else "")
+                denied -> t("approval.denied", state.lang)
+                else -> t("approval.expired", state.lang)
+            }
+            Text(label, color = if (allowed) p.accent2 else p.muted, fontSize = 12.sp)
+        }
+    }
+}
+
+/** 澄清卡片：问题 + 每个选项独占一行（不缩字）+ 单行其它回复 + 取消/发送 */
+@Composable
+private fun ClarifyCard(m: Msg, state: AppState) {
+    val p = LocalPalette.current
+    val o = remember(m.content) { try { org.json.JSONObject(m.content) } catch (_: Throwable) { org.json.JSONObject() } }
+    val status = o.optString("status", "pending")
+    val pending = status == "pending"
+    val answer = o.optString("answer")
+    var sel by remember(m.id) { mutableStateOf("") }
+    var text by remember(m.id) { mutableStateOf("") }
+    // shortcut: multi_select 按单选处理，需要时再支持多选
+    val choices = remember(m.content) {
+        val arr = o.optJSONArray("choices") ?: org.json.JSONArray()
+        (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+    }
+    val trans = rememberInfiniteTransition(label = "clarify-pulse")
+    val pulse by trans.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse",
+    )
+    val done = !pending && status != "sending"
+    val border = when {
+        done && answer.isBlank() -> p.line
+        pending || status == "sending" -> p.accent3
+        else -> p.accent2
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 8.u())
+            .graphicsLayer { if (pending) { scaleX = 1f + 0.012f * pulse; scaleY = 1f + 0.012f * pulse } }
+            .clip(RoundedCornerShape(14.u())).background(p.surface)
+            .border(
+                width = if (pending) 2.u() else 1.u(),
+                color = border.copy(alpha = if (pending) 0.45f + 0.55f * pulse else 1f),
+                shape = RoundedCornerShape(14.u()),
+            )
+            .padding(12.u()),
+    ) {
+        Text(t("clarify.title", state.lang), color = p.accent3, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        val q = o.optString("question")
+        if (q.isNotBlank()) {
+            Spacer(Modifier.height(6.u()))
+            Text(q, color = p.text, fontSize = 13.sp)
+        }
+        if (pending || status == "sending") {
+            Spacer(Modifier.height(8.u()))
+            choices.forEach { c ->
+                val on = sel == c
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = 3.u())
+                        .clip(RoundedCornerShape(8.u()))
+                        .background(if (on) p.accent3 else p.control)
+                        .clickable(enabled = pending) { sel = if (on) "" else c }
+                        .padding(horizontal = 10.u(), vertical = 9.u()),
+                ) {
+                    Text(c, color = if (on) p.onAccent else p.text, fontSize = 13.sp)
+                }
+            }
+            Spacer(Modifier.height(8.u()))
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.u())).background(p.control)
+                    .padding(horizontal = 12.u(), vertical = 10.u()),
+            ) {
+                if (text.isEmpty()) {
+                    Text(t("clarify.placeholder", state.lang), color = p.muted, fontSize = 13.sp)
+                }
+                androidx.compose.foundation.text.BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = androidx.compose.ui.text.TextStyle(color = p.text, fontSize = 13.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(p.accent),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(10.u()))
+            val sendVal = text.trim().ifBlank { sel }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.u())) {
+                Box(
+                    Modifier.weight(1f).height(36.u()).clip(RoundedCornerShape(8.u())).background(p.control)
+                        .clickable(enabled = pending) { state.answerControl(m, "") },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(t("common.cancel", state.lang), color = p.text, fontSize = 13.sp)
+                }
+                Box(
+                    Modifier.weight(1f).height(36.u()).clip(RoundedCornerShape(8.u()))
+                        .background(if (sendVal.isNotBlank()) p.accent else p.accentOff)
+                        .clickable(enabled = pending && sendVal.isNotBlank()) { state.answerControl(m, sendVal) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(t("chat.send", state.lang), color = p.onAccent, fontSize = 13.sp)
+                }
+            }
+        } else {
+            // 答完的历史卡片：保留完整问题（上面）+ 完整回答
+            Spacer(Modifier.height(8.u()))
+            if (answer.isBlank()) {
+                Text(t("clarify.cancelled", state.lang), color = p.muted, fontSize = 12.sp)
+            } else {
+                Text(t("clarify.answerLabel", state.lang), color = p.muted, fontSize = 11.sp)
+                Spacer(Modifier.height(3.u()))
+                Text(answer, color = p.accent2, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
 @Composable
 private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onDiscard: (Msg) -> Unit, onZoom: (String) -> Unit) {
+    if (m.role == "approval") { ApprovalCard(m, state); return }
+    if (m.role == "clarify") { ClarifyCard(m, state); return }
     if (m.mediaKind == "audio") {
         AudioBubble(m, state.lang)
         return
@@ -625,12 +847,14 @@ private fun StepLine(step: Step, liveStepId: Long, liveStepSince: Long, lang: La
             }
         }
     }
-    val text = if (step.kind == "reasoning") {
-        val secs = if (live) ((now - liveStepSince).coerceAtLeast(0) / 1000)
-                   else (step.durationMs / 1000)
-        String.format(t("progress.thinking", lang), secs)
-    } else {
-        String.format(t("progress.tool", lang), step.name.ifBlank { "?" })
+    val text = when (step.kind) {
+        "cancelled" -> t("progress.cancelled", lang)
+        "reasoning" -> {
+            val secs = if (live) ((now - liveStepSince).coerceAtLeast(0) / 1000)
+                       else (step.durationMs / 1000)
+            String.format(t("progress.thinking", lang), secs)
+        }
+        else -> String.format(t("progress.tool", lang), step.name.ifBlank { "?" })
     }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.u()),
