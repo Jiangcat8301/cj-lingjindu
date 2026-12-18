@@ -294,6 +294,16 @@ private val zh = mapOf(
     "err.model.incomplete" to "下载不完整 %1\$s/%2\$s",
     // 前台服务通知（保活）
     "notif.keepalive" to "正在保持与眼镜的连接",
+    // 本地指令（2026-12-18）：手机 toast 文案，跟随界面语言
+    "cmd.switched" to "已切换到 %1\$s",
+    "cmd.newSession" to "已开始新会话",
+    "cmd.unknown" to "未知指令",
+    "cmd.available" to "可用：切换智能体 / switch agent、新会话 / new session、人脸识别 / face recognition",
+    "cmd.missingAgent" to "缺少智能体名称",
+    "cmd.agentNotFound" to "未找到该智能体：%1\$s",
+    "cmd.agentAmbiguous" to "多个智能体匹配，请说全名：%1\$s",
+    "cmd.noAgent" to "没有激活的智能体",
+    "cmd.glassesOff" to "眼镜未连接",
 )
 
 private val en = mapOf(
@@ -525,6 +535,16 @@ private val en = mapOf(
     "err.model.tooManyRedirects" to "Too many redirects",
     "err.model.incomplete" to "Download incomplete %1\$s/%2\$s",
     "notif.keepalive" to "Keeping the glasses connection alive",
+    // 本地指令（2026-12-18）
+    "cmd.switched" to "Switched to %1\$s",
+    "cmd.newSession" to "New session started",
+    "cmd.unknown" to "Unknown command",
+    "cmd.available" to "Available: switch agent / change agent, new session, face recognition / face search",
+    "cmd.missingAgent" to "Missing agent name",
+    "cmd.agentNotFound" to "Agent not found: %1\$s",
+    "cmd.agentAmbiguous" to "Multiple agents match, say the full name: %1\$s",
+    "cmd.noAgent" to "No active agent",
+    "cmd.glassesOff" to "Glasses not connected",
 )
 
 fun t(key: String, lang: Lang): String = (if (lang == Lang.Zh) zh else en)[key] ?: key

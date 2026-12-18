@@ -49,28 +49,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         requestPermsAndStart()
-        handleDebugIntent(intent)
-    }
-
-    /** 新 intent（singleTop 时 activity 已存在，onCreate 不会再跑）也走一遍调试入口 */
-    override fun onNewIntent(intent: android.content.Intent) {
-        super.onNewIntent(intent)
-        handleDebugIntent(intent)
-    }
-
-    /**
-     * 临时调试入口（用文字注入，不用语音）：
-     * adb shell am start -n com.youthimpacthub.lingjindu.mobile/.MainActivity --es debug_text "文本"
-     * → 直接走 send()（含 runs + steer 那条路径）；用**新会话**，免得跟当前对话抢 session 租约。
-     */
-    private fun handleDebugIntent(intent: android.content.Intent?) {
-        val txt = intent?.getStringExtra("debug_text")?.takeIf { it.isNotBlank() } ?: return
-        val keep = intent.getStringExtra("debug_keep").orEmpty().isNotEmpty()   // 第二条用：留在当前会话
-        kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
-            delay(if (keep) 0 else 1500)      // 等 init() 把 agent / 连接读出来
-            if (!keep) state.newSession()     // 新会话：不污染当前对话
-            state.send(txt)
-        }
     }
 
     private fun requestPermsAndStart() {

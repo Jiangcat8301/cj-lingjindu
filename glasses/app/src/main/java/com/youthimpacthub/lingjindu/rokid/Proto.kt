@@ -77,6 +77,10 @@ object Proto {
     // 手机卡信号强度（2026-12-17 加）：手机 → 眼镜，{level:0..4}（0 = 无信号/未获得）
     const val T_SIGNAL = 26
 
+    // 本地指令（2026-12-18 加）：手机 → 眼镜
+    const val T_NOTICE = 27          // 错误提示卡片文字（眼镜端居中浮层，3 秒自动消失或双击关闭）
+    const val T_SESSION_CHANGED = 28 // 当前会话变了（眼镜清窗口并重拉历史）
+
     // 5 分钟录音（双声道 16k）= 19.2MB + 44B 头，留余量到 24MB
     const val MAX_PAYLOAD = 24 * 1024 * 1024
 

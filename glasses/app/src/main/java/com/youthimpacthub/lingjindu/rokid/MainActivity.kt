@@ -7,7 +7,13 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -69,6 +75,8 @@ class MainActivity : ComponentActivity() {
     /** 当前会话的上下文 token（手机端随回复帧/历史帧带过来；0 = 不显示） */
     private var ctxTokens by mutableStateOf(0)
     private var notice by mutableStateOf("")
+    /** 提示浮层文字（本地指令出错时手机推来）；空 = 不显示。3 秒自动消失，双击镜腿可提前关闭 */
+    private var noticeCard by mutableStateOf("")
     private var waiting by mutableStateOf(false)        // 等手机/LLM 回复 → 标题右侧转圈
     /** 运行进度阶段（thinking / tool / replying / 空=无）+ 本轮起点（elapsedRealtime） */
     private var progressPhase by mutableStateOf("")
@@ -229,6 +237,7 @@ class MainActivity : ComponentActivity() {
                     History.save(this, lines)
                     notice = ""
                     page = "chat"
+                    waiting = false        // 收到图 = 这一轮有回音了（本地指令「人脸识别」走这里）
                     // 缩略图让最后一条变高：已在底部就重新顶到底，否则新内容被挤出视口
                     if (chatAtBottom) scrollToBottomCmd++
                 }
@@ -257,6 +266,24 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onSignal = { signalLevel = it },
+            onNotice = { txt ->
+                runOnUiThread {
+                    noticeCard = txt
+                    waiting = false      // 本地指令没有 agent 回复 → 别一直转圈
+                    notice = ""
+                }
+            },
+            onSessionChanged = {
+                runOnUiThread {
+                    // 手机端切了会话（本地指令「新会话」）→ 眼镜窗口也换成新的
+                    clearChat()
+                    historyReplace = true
+                    if (!link.requestHistory(0L)) historyReplace = false
+                    page = "chat"
+                    waiting = false      // 本地指令没有 agent 回复 → 别一直转圈
+                    notice = ""
+                }
+            },
         )
         recorder = Recorder(
             context = this,
@@ -293,6 +320,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             // 页面变了就重算常亮标志（chat 页永不熄屏，其余按「保持长亮」设置）
             LaunchedEffect(page, keepOn) { applyKeepScreenOn() }
+            Box(Modifier.fillMaxSize()) {
             when (page) {
                 "chat" -> ChatScreen(
                     lines = lines,
@@ -358,6 +386,16 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            // 提示浮层盖在所有页之上（本地指令出错的提示卡片）
+            if (noticeCard.isNotBlank()) {
+                // 3 秒自动消失
+                LaunchedEffect(noticeCard) {
+                    kotlinx.coroutines.delay(3000)
+                    noticeCard = ""
+                }
+                NoticeOverlay(noticeCard)
+            }
+            }
         }
     }
 
@@ -370,6 +408,7 @@ class MainActivity : ComponentActivity() {
         progressPhase = ""
         progressSince = 0L
         runStartMs = 0L
+        waiting = false            // 换 agent / 换会话 = 上一轮结束，别留着转圈
         History.clearImages(this)
         History.save(this, lines)
     }
@@ -611,6 +650,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun onDoubleTap() {
+        // 提示浮层显示时：双击只关卡片，不做别的（翻页/退 app 等都让位）
+        if (noticeCard.isNotBlank()) { noticeCard = ""; return }
         if (recorder.recording) {          // 取消这一段：停录 + 丢弃结果
             discard = true
             recorder.stop()

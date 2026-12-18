@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.4.7--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.5.7--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -20,23 +20,26 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 **灵津渡**把这条链路收成两台原生 App 加一条本地蓝牙通道：眼镜上单击镜腿说话，手机本地把语音转成文字、
 转手交给家里那台跑着 Hermes Agent 的电脑，回包再推回镜片上。全程不用 Rokid SDK、不用 AIUI、不依赖 GMS。
 
-> 🚀 **[v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7) 已发布** — 2026-12-17。详见 [CHANGELOG](./CHANGELOG.md)。
+> 🚀 **[v0.5.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7) 已发布** — 2026-12-18。详见 [CHANGELOG](./CHANGELOG.md)。
 >
-> 本版要点：**聊天附件与网盘暂存** —— 手机 chat 输入框上方附件按钮排（图片 / 相机 / 附件，飞书网盘扫码授权后可用），
-> 两端聊天气泡显示附件预览（图片缩略图、其它文件「格式图标 文件名」），手机端留文件本地副本可点开系统 App 查看；
-> 眼镜端 home 右上角新增本机电量（充电带闪电）与手机卡信号柱；两端 chat 过程行折叠、模型/agent 切换、`T_DEL_MSG`/`T_SIGNAL` 协议。
-> 当前 `versionName` / `versionCode`：眼镜端 `0.3.5` / 10，手机端 `0.4.7` / 12（协议兼容，可与 v0.1.4 混装）。
+> 本版要点：**本地指令** —— 对着眼镜说「**指令**，切换智能体，小裤裤」「**指令**，新会话」「**指令**，人脸识别」，
+> 手机端本地执行，**不惊动 agent、不写会话历史**；命令没注册时报「未知指令」并列出可用命令。
+> 眼镜端出错时弹一张覆盖整体 UI 的圆角矩形卡片（最宽 80vw，3 秒自动消失或双击镜腿关闭）。
+> 另有**拼音容错**：ASR 的同音字（胖橘→胖桔、老蒋→老将、指令→指灵）不再让命令失效。
+> 当前 `versionName` / `versionCode`：眼镜端 `0.4.5` / 11，手机端 `0.5.7` / 13（协议兼容，可与 v0.4.7 混装）。
 >
 > | 产物 | 平台 | 大小 | SHA-256 | 下载 |
 > | --- | --- | --- | --- | --- |
-> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 18.6 MB | `17da533a528921cbcfd48b1475c5e2a2df8a41c73af1801f57ef3a2f1739de02` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.4.7/lingjindu-glasses-v0.4.7.apk) |
-> | 手机端 App | Android 11+ (arm64-v8a) | 95.9 MB | `c55fbde4347e5c0367ed1e1c76ad1b9947726b27a7055c63b71bf7010cec35ff` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.4.7/lingjindu-phone-v0.4.7.apk) |
+> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 待填 | `待填` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-glasses-v0.5.7.apk) |
+> | 手机端 App | Android 11+ (arm64-v8a) | 待填 | `待填` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-phone-v0.5.7.apk) |
 >
 > 两个 APK 用**同一把签名密钥**（有效期 30 年），下载后直接安装即可，无需申请或配置任何签名；
-> v0.2.0 仍在 [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0)、
+> v0.4.7 在 [releases/tag/v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7)、
+> v0.2.0 在 [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0)、
 > v0.1.4 在 [releases/tag/v0.1.4](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4)、
 > v0.1.3 在 [releases/tag/v0.1.3](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3)、
-> v0.1.1 在 [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1)、v0.1.0 在 [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0)。
+> v0.1.1 在 [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1)、
+> v0.1.0 在 [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0)。
 
 > 一句话：**眼镜当输入输出，手机当中枢，你的 Hermes Agent 当大脑。**
 
@@ -127,7 +130,7 @@ cj-lingjindu/
 | 组件 | 跑在哪 | 干什么 |
 |------|--------|--------|
 | **眼镜端 App** | Rokid Glasses | 录语音、跑 VAD、把 WAV 推给手机、把回复与历史显示在镜片上；静默拍照回传（CameraX，手机发起或眼镜 tools → 人脸识别页发起）、显示人脸识别结果；只认镜腿 4 个手势 |
-| **手机端 App** | Android 手机（Android 11+） | 蓝牙 client、跑本地 ASR 与人脸识别（本地人脸库缓存）、存会话与消息、管 Hermes agent 列表与地址 |
+| **手机端 App** | Android 手机（Android 11+） | 蓝牙 client、跑本地 ASR 与人脸识别（本地人脸库缓存）、存会话与消息、管 Hermes agent 列表与地址；解析并执行眼镜端的**本地指令**（「指令」前缀：切换智能体 / 新会话 / 人脸识别，带拼音容错），命中即本地执行，不上报 api server |
 | **Hermes API server** | 家里那台电脑 | 真正干活的大脑：收消息、跑 Agent、回包 |
 | **lingjindu skill** | Hermes Agent 侧 | 从本机 `.env` 取 key 生成三行配对码；电脑端人脸库录入；「开始人脸库同步」时起临时 HTTP 服务给手机拉/推人脸库 |
 
@@ -136,6 +139,8 @@ cj-lingjindu/
 ```
 镜腿单击 → 眼镜录音（VAD 自动停）→ WAV 帧
    → 手机收到 → 本地 Paraformer 识别 → 文本
+   → 以「指令」/command 开头？── 是 → 本地执行（切换智能体 / 新会话 / 人脸识别），不上报 api server
+                              └─ 否 ↓
    → 指令文本先回眼镜（右对齐气泡，让用户立刻看到「我说对了」）
    → 文本落库 + 发 HTTP 给 Hermes agent
    → agent 回复 → 回眼镜（左对齐气泡）+ 落库
@@ -167,6 +172,8 @@ cj-lingjindu/
 | 24 SET_MODEL | 眼镜→手机 | `{model}` 设置当前激活智能体的模型（空 = 智能体默认） |
 | 25 DEL_MSG | 手机→眼镜 | `{id}` 让眼镜删掉指定消息行（含缩略图），手机端删消息/放弃未识别人脸时发 |
 | 26 SIGNAL | 手机→眼镜 | `{level:0..4}` 手机卡信号格数（手机连上后立即推一次，之后每 15s 推） |
+| 27 NOTICE | 手机→眼镜 | 错误提示卡片文字（眼镜端居中浮层，3 秒自动消失或双击镜腿关闭） |
+| 28 SESSION_CHANGED | 手机→眼镜 | 当前会话变了 → 眼镜清空 chat 窗口并重拉历史 |
 
 ---
 

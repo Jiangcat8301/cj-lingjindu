@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -1043,6 +1044,40 @@ fun ToolsScreen(sel: Int = 0) {
         }
     }
 }
+
+/**
+ * 提示浮层（2026-12-18 本地指令用）：覆盖在整体 UI 之上，圆角矩形卡片、居中、最宽 80vw、
+ * 文字居中。3 秒自动消失；双击镜腿可提前关闭（由调用方处理双击）。
+ *
+ * 卡片要能装下较长文字（可用指令列表），所以高度不设上限，宽度封顶 80vw。
+ */
+@Composable
+fun NoticeOverlay(text: String, modifier: Modifier = Modifier) {
+    Box(
+        // 居中区域避开安全区（顶 20dp / 底 53dp）
+        modifier.fillMaxSize().padding(top = 20.dp, bottom = 53.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .widthIn(max = 256.dp)          // 屏幕 320dp 宽的 80%
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.92f))
+                .border(1.dp, GreenBorder, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text,
+                color = Green,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
 
 /**
  * 人脸识别拍照页：静态对焦框居中（镜片本身透明 + 不做相机预览），底部两行操作说明。

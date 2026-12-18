@@ -45,6 +45,10 @@ class Link(
     private val onDel: (List<Long>) -> Unit = {},
     /** 手机卡信号格数（0..4；0 = 无信号/未获得） */
     private val onSignal: (Int) -> Unit = {},
+    /** 手机推来的提示文字（本地指令出错时）→ 眼镜端居中浮层卡片 */
+    private val onNotice: (String) -> Unit = {},
+    /** 手机端会话变了（本地指令「新会话」）→ 眼镜清窗口重拉 */
+    private val onSessionChanged: () -> Unit = {},
 ) {
     data class State(
         val connected: Boolean = false,
@@ -258,6 +262,12 @@ class Link(
                                   else listOf(j.optLong("id"))
                         if (ids.isNotEmpty()) onDel(ids.filter { it > 0 })
                     }
+                    Proto.T_NOTICE -> {
+                        val j = JSONObject(String(frame.payload, Charsets.UTF_8))
+                        val txt = j.optString("text")
+                        if (txt.isNotBlank()) onNotice(txt)
+                    }
+                    Proto.T_SESSION_CHANGED -> onSessionChanged()
                 }
             }
         } catch (t: Throwable) {

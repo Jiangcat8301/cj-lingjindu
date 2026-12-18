@@ -7,9 +7,49 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **phone 0.4.7 / `versionCode` 12, glasses 0.3.5 / `versionCode` 10** (released as v0.4.7).
+The current version is **phone 0.5.7 / `versionCode` 13, glasses 0.4.5 / `versionCode` 11** (released as v0.5.7).
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [v0.5.7] — 2026-12-18
+
+Both apps bumped: phone `versionName` `0.4.7` → `0.5.7`, `versionCode` 12 → 13; glasses `versionName` `0.3.5` → `0.4.5`, `versionCode` 10 → 11. Two new frames (27/28) — **update both apps to get the new features** (an older glasses app simply ignores the new frames; it still works, it just won't show the notice card).
+
+### Added — Local commands: say "command" to steer the glasses without waking the agent (both apps)
+
+Say "**command**, switch agent, xiaokuku", "**command**, new session" or "**command**, face recognition" at the glasses and the
+phone handles it locally — **nothing is sent to the api server and nothing is written to the agent conversation history**.
+The glasses show the result immediately (agent switched / window cleared / thumbnail and recognition result pushed back).
+
+- Only applies to **glasses input** (the check lives in the glasses speech path: WAV → local ASR on the phone → text goes
+  through the local command parser first). Text you type on the phone is still sent to the agent as a normal message.
+- Three commands, Chinese and English equally valid and mixable: **switch agent / change agent**, **new session**,
+  **face recognition / face search**. Separators are forgiving (commas, spaces and colons are all optional).
+- An unregistered command (e.g. "command, make me tea") answers "Unknown command" with the list of available commands and
+  is **also not sent to the api server**.
+- Success is silent (no pop-up); **only errors are surfaced**: a toast on the phone follows the UI language, and the
+  glasses show a rounded-rectangle card over the whole UI (max 80vw wide, centered text, clear of the safe area,
+  **auto-dismisses after 3 seconds**, double-tapping the temple closes it immediately; while it is up, a double tap
+  only closes the card and does not run the page's normal double-tap action).
+
+### Added — Pinyin tolerance: homophone slips from the ASR no longer break commands (phone)
+
+The ASR often returns a homophone of the word you said (胖橘→胖桔, 老蒋→老将, 二皮脸→二皮连, 指令→指灵,
+切换智能体→切換智能體). Command words and agent names are now additionally compared as **toneless pinyin**
+(using Android's built-in `android.icu.text.Transliterator` — no third-party dependency).
+
+- Agent name matching order: **exact match first** (first one wins on a tie) → **switch only on a unique pinyin match**
+  → **on multiple matches, report an error and list the candidates instead of guessing**.
+- Short forms work too ("胖橘" finds "希望胖橘").
+- The pinyin-tolerant prefix only counts when a known command word follows it, so everyday phrases like "纸灵是什么"
+  are still treated as normal conversation rather than a command.
+- A self-check runs once at app start (failures are logged, never crash the app).
+
+### Changed — Protocol
+
+- `T_NOTICE = 27` (phone→glasses): the text of the error notice card.
+- `T_SESSION_CHANGED = 28` (phone→glasses): the current session changed → the glasses clear the chat window and
+  reload the history (a new session started on the phone previously did not reach the glasses).
 
 ## [v0.4.7] — 2026-12-17
 
@@ -525,6 +565,7 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
+[v0.5.7]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7
 [v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5
 [v0.1.4]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4
 [v0.1.3]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3

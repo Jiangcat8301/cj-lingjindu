@@ -14,8 +14,8 @@ android {
         applicationId = "com.youthimpacthub.lingjindu.rokid"
         minSdk = 31
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.3.5"
+        versionCode = 11
+        versionName = "0.4.5"
     }
 
     // BuildConfig.VERSION_NAME 要用（握手里交换版本号）→ AGP 8 默认关闭 buildConfig

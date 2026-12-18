@@ -393,17 +393,190 @@ class AppState(private val ctx: Context) {
                 link.sendText(t("voice.notHeard", lang), reqId)
                 return@launch
             }
-            val replyId = send(text) { userId, ts ->
-                link.sendMine(text, reqId, userId, ts)   // 指令本身先回眼镜的 chat 页（右对齐）
-            }
-            // replyId=0 = 这条是"订正"，并进了正在跑的那一轮；回复由那一轮给出，这里不重复回屏
-            if (replyId > 0) {
-                val reply = messages.firstOrNull { it.id == replyId }
-                if (reply != null && reply.role != "user") {
-                    link.sendText(reply.content, reqId, reply.id, reply.ts, ctxTokens)
-                }
+            handleGlassesText(text, reqId)
+        }
+    }
+
+    /**
+     * 眼镜端发来的一段文字（ASR 结果）→ 本地指令优先，否则当普通对话发给 api server。
+     *
+     * reqId = 对应的录音请求号（正常语音路径传进来；调试/测试路径传 0）。
+     */
+    suspend fun handleGlassesText(text: String, reqId: Int) {
+        // 本地指令（2026-12-18）：以「指令」开头 → 手机本地执行，不上报 api server
+        if (runLocalCmd(text)) return
+        val replyId = send(text) { userId, ts ->
+            link.sendMine(text, reqId, userId, ts)   // 指令本身先回眼镜的 chat 页（右对齐）
+        }
+        // replyId=0 = 这条是"订正"，并进了正在跑的那一轮；回复由那一轮给出，这里不重复回屏
+        if (replyId > 0) {
+            val reply = messages.firstOrNull { it.id == replyId }
+            if (reply != null && reply.role != "user") {
+                link.sendText(reply.content, reqId, reply.id, reply.ts, ctxTokens)
             }
         }
+    }
+
+    /**
+     * 本地指令执行（2026-12-18 蒋老师定稿）。
+     *
+     * 触发：以「指令」/command 开头 → 手机本地执行，**不上报 api server、不写 chat 历史**。
+     * 以「指令」开头但命令没注册 → 不上报，返回「未知指令」toast + 眼镜浮层卡片。
+     * 不以「指令」开头 → 不是本地命令，返回 false（照常当普通对话发给 api server）。
+     *
+     * 成功不推眼镜 chat 行（眼镜端直接看到效果：agent 名变了 / 会话空了 / 识别出缩略图）。
+     * 失败才推眼镜浮层卡片（长文案放得下）。
+     */
+    fun runLocalCmd(text: String): Boolean {
+        when (val r = LocalCmd.parse(text)) {
+            LocalCmd.Result.NotLocal -> return false
+            LocalCmd.Result.Unknown -> {
+                localCmdError(
+                    t("cmd.unknown", lang) + "\n" + t("cmd.available", lang),
+                    LocalCmd.MSG_UNKNOWN,
+                )
+                return true
+            }
+            is LocalCmd.Result.Hit -> {
+                when (val c = r.cmd) {
+                    is LocalCmd.Cmd.SwitchAgent -> switchAgentLocal(c.name)
+                    LocalCmd.Cmd.NewSession -> newSessionLocal()
+                    LocalCmd.Cmd.FaceRecognition -> faceRecognitionLocal()
+                }
+                return true
+            }
+        }
+    }
+
+    /**
+     * 本地指令出错：手机 toast + 眼镜端居中浮层卡片。
+     *
+     * 两端文案不同：手机 toast 跟随界面语言（phoneMsg）；眼镜卡片**中英并列**
+     * （glassesMsg）—— 眼镜是单绿小屏且用户可能说英文指令，列表要能对照着念。
+     * 眼镜端只在出错时才提示，所以成功路径不调这里。
+     */
+    private fun localCmdError(phoneMsg: String, glassesMsg: String = phoneMsg) {
+        toast = phoneMsg
+        if (glassesConnected) link.sendNotice(glassesMsg)
+    }
+
+    /**
+     * 「切换智能体」：在已注册的 agent 库里按 profile 名（id/name）或 alias 匹配。
+     *
+     * 匹配顺序（2026-12-18 蒋老师拍板）：
+     *  1. **精确匹配**（id/name/alias，忽略大小写）→ 重名取第一个；
+     *  2. **拼音匹配**（ASR 同音错字：胖橘→胖桔、老蒋→老将）→ **只有唯一命中才切**，
+     *     多个命中就报错并列出候选，不瞎猜；
+     *  3. 都没命中 → 「未找到该智能体」。
+     *
+     * 命中 → 切换并落到该 agent 最近一次会话（activateAgent 已是这个语义）；
+     * 没给名字 → 提示「缺少智能体名称」。
+     */
+    private fun switchAgentLocal(name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) {
+            localCmdError(t("cmd.missingAgent", lang), LocalCmd.MSG_MISSING_AGENT)
+            return
+        }
+        val agents = db.agents()
+        val exact = agents.firstOrNull {
+            it.id.equals(n, true) || it.name.equals(n, true) || it.alias.equals(n, true)
+        }
+        // 精确 miss 才走拼音容错；多候选 → 报错列候选，不瞎切
+        val cands = if (exact == null) pinyinAgentHits(agents, n) else emptyList()
+        val hit = exact ?: cands.singleOrNull()
+        if (hit == null) {
+            if (cands.size > 1) {
+                // 多个候选 → 报错列出，不瞎切
+                val names = cands.joinToString("、") { it.displayName }
+                localCmdError(
+                    String.format(Locale.getDefault(), t("cmd.agentAmbiguous", lang), names),
+                    LocalCmd.MSG_AGENT_AMBIGUOUS + "\n" + names,
+                )
+            } else {
+                localCmdError(
+                    String.format(Locale.getDefault(), t("cmd.agentNotFound", lang), n),
+                    LocalCmd.MSG_AGENT_NOT_FOUND + "\n" + n,
+                )
+            }
+            return
+        }
+        // activateAgent 会重连（换 agent 要重新握手），不能在读帧线程里做
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            activateAgent(hit.id)
+        }
+        toast = String.format(Locale.getDefault(), t("cmd.switched", lang), hit.displayName)
+    }
+
+    /**
+     * 拼音匹配的候选 agent 列表（精确匹配已 miss 才走这里）。
+     *
+     * 命中条件（收紧过）：候选名拼音与输入拼音**相同**，或输入拼音是候选拼音的**后缀**
+     * （简称：「胖橘」⊂「希望胖橘」）。不做任意子串 —— 否则「胖」这种单字会命中一堆候选。
+     */
+    private fun pinyinAgentHits(agents: List<Agent>, input: String): List<Agent> {
+        if (!Pinyin.available) return emptyList()
+        val pn = Pinyin.of(input)
+        // 单字拼音太短，容易乱命中（"胖" 会命中胖丫+希望胖橘）
+        if (pn.length < 3) return emptyList()
+        return agents.filter { a ->
+            listOf(a.id, a.name, a.alias).filter { it.isNotBlank() }.any { c ->
+                val cp = Pinyin.of(c)
+                cp == pn || (cp.length > pn.length && cp.endsWith(pn))
+            }
+        }
+    }
+
+    /** 智能体名拼音容错的自检（配合 [LocalCmd.selfCheck]，失败只记 log）。 */
+    fun selfCheckAgent(agents: List<Agent>): List<String> {
+        val bad = mutableListOf<String>()
+        fun want(ok: Boolean, msg: String) { if (!ok) bad.add(msg) }
+        if (!Pinyin.available || agents.isEmpty()) return bad
+        fun hits(input: String) = pinyinAgentHits(agents, input)
+        // 同音字应唯一命中（断言「唯一」而不写死具体名字 —— 名字是运行时数据）
+        want(hits("胖桔").size == 1, "胖桔 应唯一命中（实际 ${hits("胖桔").size}）")
+        want(hits("老将").size == 1, "老将 应唯一命中（实际 ${hits("老将").size}）")
+        want(hits("二皮连").size == 1, "二皮连 应唯一命中（实际 ${hits("二皮连").size}）")
+        // 简称（输入是候选的后缀）也唯一命中
+        want(hits("胖橘").size == 1, "简称 胖橘 应唯一命中（实际 ${hits("胖橘").size}）")
+        // 单字 / 碎片不该命中
+        want(hits("胖").isEmpty(), "单字 胖 不该命中")
+        want(hits("不存在xyz").isEmpty(), "不存在 的名字不该命中")
+        return bad
+    }
+
+    /**
+     * 「新会话」：为当前激活的智能体**立刻建一个空 session**（不是"下一条消息才建"）。
+     * 建好后通知眼镜清窗口并重拉历史（否则眼镜 chat 页还留着旧会话内容）。
+     */
+    private fun newSessionLocal() {
+        val a = active
+        if (a == null) {
+            localCmdError(t("cmd.noAgent", lang), LocalCmd.MSG_NO_AGENT)
+            return
+        }
+        val sid = newId()
+        db.createSession(sid, a.id)
+        sessionId = sid
+        messages = emptyList()
+        steps = emptyList()
+        ctxTokens = 0
+        newSessionPending = false
+        refreshSessions()
+        if (glassesConnected) link.sendSessionChanged()
+        toast = t("cmd.newSession", lang)
+    }
+
+    /**
+     * 「人脸识别」：用眼镜拍照 → 手机识别。
+     * 手机发 T_TAKE_PHOTO 让眼镜静默拍照 → 回传 T_PHOTO → 手机识别（复用 requestGlassesPhoto 那条链路）。
+     */
+    private fun faceRecognitionLocal() {
+        if (!glassesConnected) {
+            localCmdError(t("cmd.glassesOff", lang), LocalCmd.MSG_GLASSES_OFF)
+            return
+        }
+        requestGlassesPhoto()
     }
 
     /**
@@ -832,6 +1005,9 @@ class AppState(private val ctx: Context) {
     }
 
     private suspend fun doInit() {
+        // 本地指令的拼音容错自检（失败只记 log，不崩）
+        LocalCmd.selfCheck().forEach { android.util.Log.e("LocalCmd", "selfCheck FAIL: $it") }
+        selfCheckAgent(db.agents()).forEach { android.util.Log.e("LocalCmd", "selfCheck FAIL: $it") }
         val (mode, l, th) = Prefs.read(ctx)
         timeMode = mode
         lang = l

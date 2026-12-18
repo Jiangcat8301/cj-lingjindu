@@ -350,6 +350,13 @@ class Link(
     fun sendSignal(level: Int): Boolean =
         sendFrame(Proto.T_SIGNAL, 0, JSONObject().put("level", level.coerceIn(0, 4)).toString().toByteArray(Charsets.UTF_8))
 
+    /** 提示文字（本地指令出错时）：眼镜端显示居中浮层卡片 */
+    fun sendNotice(text: String): Boolean =
+        sendFrame(Proto.T_NOTICE, 0, JSONObject().put("text", text).toString().toByteArray(Charsets.UTF_8))
+
+    /** 当前会话变了（本地指令「新会话」）：眼镜端清窗口并重拉历史 */
+    fun sendSessionChanged(): Boolean = sendFrame(Proto.T_SESSION_CHANGED, 0, ByteArray(0))
+
     private fun sendFrame(type: Int, requestId: Int, payload: ByteArray): Boolean {
         val o = out ?: return false
         return try {

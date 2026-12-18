@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.4.7--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.5.7--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -21,24 +21,28 @@ paths, and the glasses-side button interaction is heavily constrained. This proj
 glasses to speak, the phone transcribes it locally, hands it to the machine running your Hermes Agent, and pushes
 the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
-> 🚀 **[v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7) is out** — 2026-12-17. See [CHANGELOG](./CHANGELOG-en.md).
+> 🚀 **[v0.5.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7) is out** — 2026-12-18. See [CHANGELOG](./CHANGELOG-en.md).
 >
-> Highlights: **chat attachments and cloud staging** — an attachment bar above the phone composer (photo / camera / file, enabled by Feishu staging QR auth),
-> attachment previews in chat bubbles on both apps (image thumbnails, other files as "format icon + filename"), and a local copy on the phone that opens in the
-> system app; glasses home gains on-device battery (bolt while charging) and phone cellular signal bars; process-step folding, agent/model switching and
-> `T_DEL_MSG` / `T_SIGNAL` protocol additions on both apps.
-> Current `versionName` / `versionCode`: glasses `0.3.5` / 10, phone `0.4.7` / 12 (protocol-compatible with v0.1.4, mixable).
+> Highlights: **local commands** — say "**command**, switch agent, xiaokuku", "**command**, new session" or
+> "**command**, face recognition" at the glasses and the phone handles it locally: **the agent is never woken up and
+> nothing is written to the conversation history**. An unregistered command answers "Unknown command" with the list of
+> available commands. On errors the glasses show a rounded-rectangle card over the whole UI (max 80vw, auto-dismisses
+> after 3 seconds, or double-tap the temple to close it).
+> Plus **pinyin tolerance**: homophone slips from the ASR (胖橘→胖桔, 老蒋→老将, 指令→指灵) no longer break commands.
+> Current `versionName` / `versionCode`: glasses `0.4.5` / 11, phone `0.5.7` / 13 (protocol-compatible with v0.4.7, mixable).
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.6 MB | `17da533a528921cbcfd48b1475c5e2a2df8a41c73af1801f57ef3a2f1739de02` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.4.7/lingjindu-glasses-v0.4.7.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | 95.9 MB | `c55fbde4347e5c0367ed1e1c76ad1b9947726b27a7055c63b71bf7010cec35ff` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.4.7/lingjindu-phone-v0.4.7.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | TBD | `TBD` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-glasses-v0.5.7.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | TBD | `TBD` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-phone-v0.5.7.apk) |
 >
 > Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
-> v0.2.0 is still at [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0),
+> v0.4.7 is still at [releases/tag/v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7),
+> v0.2.0 at [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0),
 > v0.1.4 at [releases/tag/v0.1.4](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4),
 > v0.1.3 at [releases/tag/v0.1.3](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.3),
-> v0.1.1 at [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1), v0.1.0 at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
+> v0.1.1 at [releases/tag/v0.1.1](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.1),
+> v0.1.0 at [releases/tag/v0.1.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.0).
 
 > In one line: **the glasses are input and output, the phone is the hub, your Hermes agent is the brain.**
 
@@ -135,7 +139,7 @@ cj-lingjindu/
 | Component | Runs on | What it does |
 |------|--------|--------|
 | **Glasses app** | Rokid Glasses | Record voice, run VAD, push WAV to the phone, display replies and history on the lens; takes silent photos (CameraX, initiated by the phone or from the glasses tools → face page) and shows face recognition results; understands exactly 4 temple gestures |
-| **Phone app** | Android phone (Android 11+) | Bluetooth client, local ASR and local face recognition (with an on-phone face library cache), stores sessions and messages, manages the Hermes agent list and addresses |
+| **Phone app** | Android phone (Android 11+) | Bluetooth client, local ASR and local face recognition (with an on-phone face library cache), stores sessions and messages, manages the Hermes agent list and addresses; parses and executes the **local commands** coming from the glasses (a "command" prefix: switch agent / new session / face recognition, with pinyin tolerance) — a hit runs locally and is never sent to the api server |
 | **Hermes API server** | the computer at home | The actual brain: receive messages, run the agent, reply |
 | **lingjindu skill** | Hermes Agent side | Reads the key from the local `.env` to generate the three-line pairing code; PC-side face library enrolment; starts a temporary HTTP server on 「开始人脸库同步」 so the phone can pull/push the face library |
 
@@ -144,6 +148,8 @@ cj-lingjindu/
 ```
 temple tap → record (VAD auto-stops) → WAV frame
    → phone receives → local Paraformer recognition → text
+   → starts with "command"? ── yes → run locally (switch agent / new session / face recognition); never sent to the api server
+                          └─ no ↓
    → the instruction itself goes back to the glasses first (right-aligned bubble, so you immediately see "that's what I said")
    → text stored in the DB + HTTP sent to the Hermes agent
    → agent reply → back to the glasses (left-aligned bubble) + stored
@@ -176,6 +182,8 @@ Frame = `[4B len][1B type][4B requestId][payload]`, symmetric on both ends (`gla
 | 24 SET_MODEL | glasses→phone | `{model}` sets the active agent's model (empty = agent default) |
 | 25 DEL_MSG | phone→glasses | `{id}` asks the glasses to drop that message row (thumbnail too); sent when the phone deletes a message or discards an unrecognised face |
 | 26 SIGNAL | phone→glasses | `{level:0..4}` phone cellular signal bars (pushed immediately on connect, then every 15s) |
+| 27 NOTICE | phone→glasses | the text of the error notice card (centered overlay on the glasses, auto-dismisses after 3s or closes on a double tap) |
+| 28 SESSION_CHANGED | phone→glasses | the current session changed → the glasses clear the chat window and reload the history |
 
 ---
 
