@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.5.7--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.6.0--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -21,22 +21,23 @@ paths, and the glasses-side button interaction is heavily constrained. This proj
 glasses to speak, the phone transcribes it locally, hands it to the machine running your Hermes Agent, and pushes
 the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
-> 🚀 **[v0.5.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7) is out** — 2026-12-18. See [CHANGELOG](./CHANGELOG-en.md).
+> 🚀 **[v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0) is out** — 2026-12-18. See [CHANGELOG](./CHANGELOG-en.md).
 >
-> Highlights: **local commands** — say "**command**, switch agent, xiaokuku", "**command**, new session" or
-> "**command**, face recognition" at the glasses and the phone handles it locally: **the agent is never woken up and
-> nothing is written to the conversation history**. An unregistered command answers "Unknown command" with the list of
-> available commands. On errors the glasses show a rounded-rectangle card over the whole UI (max 80vw, auto-dismisses
-> after 3 seconds, or double-tap the temple to close it).
-> Plus **pinyin tolerance**: homophone slips from the ASR (胖橘→胖桔, 老蒋→老将, 指令→指灵) no longer break commands.
-> Current `versionName` / `versionCode`: glasses `0.4.5` / 11, phone `0.5.7` / 13 (protocol-compatible with v0.4.7, mixable).
+> Highlights: **approval / clarify cards** in the phone chat (approval: 4 buttons Once / This session / Always / Deny;
+> clarify: one full-width row per option plus a custom input; the glasses only show "approve / clarify on the phone" and
+> mirror the result); **phone switches agent / session and the glasses follow immediately** (new protocol frame 29 `AGENT_CHANGED`);
+> **glasses home shows charging immediately** (event-driven battery); phone chat auto-scrolls to new messages and the
+> glasses no longer get yanked to chat; `run.failed` errors are no longer swallowed; switching model mid-run drops the
+> in-flight request; a stopped turn's step row now reads "Cancelled".
+> Current `versionName` / `versionCode`: glasses `0.5.10` / 13, phone `0.6.0` / 15 (frame 29 added — **update both apps** for the new features; an old glasses app ignores the new frame and keeps working).
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `425021c5fde505c4b5f3ab84f6ed1def95a18f4516bfb64704621d32112df74e` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-glasses-v0.5.7.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | 95.9 MB | `2819c6d25599536223873f6cc1f13d92aff1ec2dca2ddb7a014197f88ff1ac8c` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.5.7/lingjindu-phone-v0.5.7.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `aa1f26b39d1b3d9f8512084ff176a05f101cc76bfb1ce9b296509e53aa52f140` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.0/lingjindu-glasses-v0.6.0.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | 95.9 MB | `1774ffe380627bb618e0d8d91ed15797c31ac90935b342e9de1c2a2b78cb4465` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.0/lingjindu-phone-v0.6.0.apk) |
 >
 > Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
+> v0.5.7 is still at [releases/tag/v0.5.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7),
 > v0.4.7 is still at [releases/tag/v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7),
 > v0.2.0 at [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0),
 > v0.1.4 at [releases/tag/v0.1.4](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.4),

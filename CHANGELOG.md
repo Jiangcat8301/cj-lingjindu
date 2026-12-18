@@ -5,7 +5,7 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **手机端 0.6.0 / `versionCode` 15，眼镜端 0.5.10 / `versionCode` 13**（待发布 v0.6.0）。
+当前版本 **手机端 0.6.0 / `versionCode` 15，眼镜端 0.5.10 / `versionCode` 13**（已发布 [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)）。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
 
 ## [v0.6.0] — 2026-12-18

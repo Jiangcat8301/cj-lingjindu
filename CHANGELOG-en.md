@@ -7,7 +7,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **phone 0.6.0 / `versionCode` 15, glasses 0.5.10 / `versionCode` 13** (v0.6.0 pending release).
+The current version is **phone 0.6.0 / `versionCode` 15, glasses 0.5.10 / `versionCode` 13** (released as [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)).
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
 
