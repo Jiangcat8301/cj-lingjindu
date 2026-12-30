@@ -7,11 +7,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **phone 0.6.2 / `versionCode` 17, glasses 0.5.10 / `versionCode` 13** (phone 0.6.2 is unreleased; the latest release is [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)).
+The current version is **phone 0.6.2 / `versionCode` 17, glasses 0.5.10 / `versionCode` 13** (released as [v0.6.2](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.2)).
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
 
-## [Unreleased] — 2026-12-30
+## [v0.6.2] — 2026-12-30
 
 Phone only: `versionName` `0.6.1` → `0.6.2`, `versionCode` 16 → 17; glasses untouched (`0.5.10` / 13). No protocol change (no new frame), so it can be mixed with an old glasses app.
 
@@ -669,7 +669,8 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
-[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.2...HEAD
+[v0.6.2]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.0...v0.6.2
 [v0.6.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0
 [v0.5.7]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7
 [v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5

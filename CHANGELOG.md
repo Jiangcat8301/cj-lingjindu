@@ -5,10 +5,10 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **手机端 0.6.2 / `versionCode` 17，眼镜端 0.5.10 / `versionCode` 13**（手机端 0.6.2 未发布；最近已发布版本是 [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)）。
+当前版本 **手机端 0.6.2 / `versionCode` 17，眼镜端 0.5.10 / `versionCode` 13**（已发布 [v0.6.2](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.2)）。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
 
-## [Unreleased] — 2026-12-30
+## [v0.6.2] — 2026-12-30
 
 仅手机端 bump：`versionName` `0.6.1` → `0.6.2`，`versionCode` 16 → 17；眼镜端未动（`0.5.10` / 13）。协议未变（未新增帧），可与旧眼镜端混装。
 
@@ -591,7 +591,8 @@ v0.1.1 之后的工作：两端 `versionName` 统一升到 `0.1.3`，`versionCod
 - 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
   与同名 AIUI 版是两套实现，别混。
 
-[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.2...HEAD
+[v0.6.2]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.0...v0.6.2
 [v0.6.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0
 [v0.5.7]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7
 [v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5
