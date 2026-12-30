@@ -58,6 +58,8 @@ data class Msg(
     val faceTask: String = "",
     /** 人脸识别结果：tf() 的 key（空 = 还在识别中） */
     val faceResult: String = "",
+    /** 最大人脸的归一化框 "l,t,r,b"（0..1；空 = 无框/老消息） */
+    val faceBox: String = "",
     /** 媒体类型：image / video / audio（空 = 普通消息/图片消息） */
     val mediaKind: String = "",
     /** 媒体完整文件路径（视频/音频落在这个文件；缩略图在 imgPath） */
@@ -110,7 +112,7 @@ const val FACE_MAX_TEMPLATES = 10
  * 会话与智能体落 SQLite（Android 11 = SQLite 3.22：没有 UPSERT / 窗口函数 / STRICT）。
  * 时间显示方式、5 分钟分批复盘是渲染层偏好，存在 DataStore，不进这里。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 11) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -136,7 +138,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
                 "img_path TEXT NOT NULL DEFAULT '', img_bytes INTEGER NOT NULL DEFAULT 0, " +
                 "face_task TEXT NOT NULL DEFAULT '', face_result TEXT NOT NULL DEFAULT '', " +
                 "media_kind TEXT NOT NULL DEFAULT '', media_path TEXT NOT NULL DEFAULT '', " +
-                "attach TEXT NOT NULL DEFAULT '', att_bytes INTEGER NOT NULL DEFAULT 0)"
+                "attach TEXT NOT NULL DEFAULT '', att_bytes INTEGER NOT NULL DEFAULT 0, " +
+                "face_box TEXT NOT NULL DEFAULT '')"
         )
         db.execSQL("CREATE INDEX idx_message_session ON message(session_id, id)")
         db.execSQL("CREATE INDEX idx_session_agent ON session(agent_id, updated_at DESC)")
@@ -216,6 +219,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
         if (oldVersion < 10) {
             // 2026-12-17：用户发来的文件本地副本字节数（计入会话磁盘占用）
             db.execSQL("ALTER TABLE message ADD COLUMN att_bytes INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 11) {
+            // 2026-12-21：人脸框（归一化 "l,t,r,b"，chat 预览图上画框用；空 = 无框）
+            db.execSQL("ALTER TABLE message ADD COLUMN face_box TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -434,12 +441,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
     fun setMessageContent(id: Long, content: String) =
         writableDatabase.execSQL("UPDATE message SET content=? WHERE id=?", arrayOf<Any>(content, id))
 
-    /** 写入人脸识别结果（按任务 id 找消息）。 */
-    fun setFaceResult(taskId: String, result: String) =
-        writableDatabase.execSQL(
+    /** 写入人脸识别结果（按任务 id 找消息）；box 非空时一并写人脸框。 */
+    fun setFaceResult(taskId: String, result: String, box: String? = null) {
+        if (box == null) writableDatabase.execSQL(
             "UPDATE message SET face_result=? WHERE face_task=?",
             arrayOf<Any>(result, taskId),
+        ) else writableDatabase.execSQL(
+            "UPDATE message SET face_result=?, face_box=? WHERE face_task=?",
+            arrayOf<Any>(result, box, taskId),
         )
+    }
 
     /** 删一条消息（连同它的步骤行）。图片文件由调用方用 FaceRecognizer.deleteFiles 删。 */
     fun deleteMessage(id: Long) {
@@ -529,10 +540,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
         c.getLong(0), c.getString(1), c.getString(2), c.getLong(3),
         imgPath = c.getString(4), faceTask = c.getString(5), faceResult = c.getString(6),
         mediaKind = c.getString(7), mediaPath = c.getString(8), attach = c.getString(9),
+        faceBox = c.getString(10),
     )
 
     fun messages(sessionId: String): List<Msg> = readableDatabase.rawQuery(
-        "SELECT id,role,content,ts,img_path,face_task,face_result,media_kind,media_path,attach FROM message WHERE session_id=? ORDER BY id",
+        "SELECT id,role,content,ts,img_path,face_task,face_result,media_kind,media_path,attach,face_box FROM message WHERE session_id=? ORDER BY id",
         arrayOf(sessionId),
     ).use { c -> buildList { while (c.moveToNext()) add(msgRow(c)) } }
 
@@ -593,7 +605,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
      */
     fun messagesBefore(sessionId: String, before: Long, limit: Int): Pair<List<Msg>, Boolean> {
         val rows = readableDatabase.rawQuery(
-            "SELECT id,role,content,ts,img_path,face_task,face_result,media_kind,media_path,attach FROM message WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?",
+            "SELECT id,role,content,ts,img_path,face_task,face_result,media_kind,media_path,attach,face_box FROM message WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?",
             arrayOf(sessionId, before.toString(), limit.toString()),
         ).use { c -> buildList { while (c.moveToNext()) add(msgRow(c)) } }
         val hasMore = readableDatabase.rawQuery(
@@ -639,9 +651,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
         try {
             val now = isoNow()
             val pid = db.rawQuery(
-                "SELECT person_id FROM face_person WHERE name=? AND deleted=0 ORDER BY revision DESC LIMIT 1",
-                arrayOf(name),
+                "SELECT person_id FROM face_person WHERE person_id=? AND deleted=0 LIMIT 1",
+                arrayOf(name.trim()),
             ).use { c -> if (c.moveToNext()) c.getString(0) else null }
+                ?: db.rawQuery(
+                    "SELECT person_id FROM face_person WHERE name=? AND deleted=0 ORDER BY revision DESC LIMIT 1",
+                    arrayOf(name),
+                ).use { c -> if (c.moveToNext()) c.getString(0) else null }
             val existing = if (pid != null) db.rawQuery(
                 "SELECT embedding FROM face_template WHERE person_id=?", arrayOf(pid),
             ).use { c -> buildList { while (c.moveToNext()) add(c.getBlob(0)) } } else emptyList()
@@ -659,7 +675,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
                 db.execSQL(
                     "UPDATE face_person SET dirty=1, updated_at=? WHERE person_id=?", arrayOf<Any>(now, pid))
             } else {
-                target = randomHex(8)
+                // 主键 = wiki 词条名（决策①）：跨主机天然同一个人同一条记录。
+                // 手机端不知道 common wiki 有没有这个词条 → 先用人名本身当主键，
+                // 电脑端 export 时会按 name 去 wiki 解析成词条名（见 face.py canonical_id）。
+                target = name.trim().ifEmpty { randomHex(8) }
                 action = "created"
                 db.execSQL(
                     "INSERT INTO face_person(person_id,name,note,revision,updated_at,deleted,dirty) " +
@@ -701,10 +720,15 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "lingjindu.db", null, 10) {
     }
 
     /** 应用电脑端同步结果：先按 merged 改名/删本地旧人，再按 revision 覆盖或删墓碑；全部清 dirty。 */
-    fun faceApplySync(persons: List<FaceSyncPerson>, merged: Map<String, String>) {
+    fun faceApplySync(persons: List<FaceSyncPerson>, merged: Map<String, String>, full: Boolean = false) {
         val db = writableDatabase
         db.beginTransaction()
         try {
+            // 全量同步：本地库整体以电脑端为准 → 先清空本地残留（电脑端没有的本地人/模板）
+            if (full) {
+                db.execSQL("DELETE FROM face_template")
+                db.execSQL("DELETE FROM face_person")
+            }
             for ((oldId, newId) in merged) {
                 if (oldId == newId) continue
                 db.execSQL("DELETE FROM face_template WHERE person_id=?", arrayOf<Any>(oldId))

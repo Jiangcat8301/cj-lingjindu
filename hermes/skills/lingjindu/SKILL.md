@@ -388,6 +388,52 @@ python scripts/sync_server.py --detach [--root <root>]
 - 坑 F-6：`--detach` 打印 `{"sync":{"ready":false,"error":"no_api_key"}}` → 这台机器 hermes `.env` 里没有 `API_SERVER_KEY`（或 `HERMES_HOME`/`LOCALAPPDATA` 都找不到），先确认 profile `.env` 有 key。
 - 坑 F-7：`--detach` 报 `start_timeout` → 子进程起不来（python 路径/权限）；直接前台跑 `python scripts/sync_server.py` 看报错。
 
+## 跨主机共享：人脸库 ↔ common wiki（git 通道，2026-12-29）
+
+**搞清一件事**：`face.db` 是**每台主机各自的运行时缓存**；跨主机共享的唯一通道是
+common wiki 仓（裸仓在闹闹机 `hermes@huifangyaji.com:/data2/hermes/obsidian/common-wiki`，
+本机/旺旺都有 clone）。谁录了脸 → 导出成文本文件 → commit/push；别的机 `git pull` →
+import 回本地 `face.db`。**不用另开仓、不用另配端口**（手机同步的口子另算，见上一节）。
+
+**目录（独立目录，不塞进 wiki/人物/）**：
+
+```
+<common wiki>/
+├─ wiki/人物/<词条名>.md        词条里的「## 人脸库」一节只写原信息（模板数 / 模型版本 / 时间）
+└─ 人脸库/<词条名>/
+   ├─ person.json               {person_id,name,note,revision,updated_at,model_version,templates}
+   └─ tpl-<sha16>.json          {"mv":"ghostface_fp32@sha12","v":"<base64 float32×512>",...}
+```
+
+- **文件名 = 向量内容的 sha16** → 同一条模板在任何机器生成都是同名同内容 → git 自动合并、零冲突。
+- **`person_id` = wiki 词条名**（不再是随机 hex）→ 跨主机同一个人天然同一条记录，
+  「同一人只能靠余弦猜」这层基本不用了。手机端新建人物时用**人名**当 person_id，
+  电脑端 export/import 时按 name 去 wiki 解析成词条名。
+
+**子命令（都是 stdlib-only，**不需要 venv python**）**：
+
+```bash
+python scripts/face.py export  [--root <root>] [--vault <common wiki>]   # face.db → 人脸库/
+python scripts/face.py import  [--root <root>] [--vault <common wiki>]   # 人脸库/ → face.db
+python scripts/face.py migrate [--root <root>] [--vault <common wiki>]   # 旧库 hex id → 词条名（一次性）
+```
+
+- `--vault` 省略时按 `$CJ_FACE_VAULT` → 各主机常见路径自动探测
+  （`D:\Obsidian\hermes-common-wiki` / `/data2/hermes/obsidian/common-wiki-work` / `/data/hermes/obsidian/common-wiki`）。
+- **export 输出的 `missing_entry`**：这些人 wiki 里还没有词条 → **先按 `vault-common-wiki` 规则把词条建出来**，
+  再跑一次 export（词条是主键与事实源，别造 `未建档-xxx` 这种假主键）。
+- `import` 的合并规则：person_id 相同 → 同一人；模板按向量 sha16 去重 + 余弦 ≥0.80 去重；
+  每人最多 10 条（超了删最旧）。**重复 import 是幂等的**（加 0 条、不涨 revision）。
+- `migrate` 输出 `mapped` / `unmapped`：unmapped 的要么 wiki 没词条，要么目标 id 已被占用（不会覆盖）。
+
+**手机同步**：`sync_server.py` 现在也会在手机推 dirty 之后顺手 export 一次（要能定位到 vault）；
+它的 `since` 语义已废 —— 手机端**改成 since=0 全量同步**（`library_revision` 是每库自己的计数，
+跨主机不可比，多主下增量会漏拉/重复拉）。全量覆盖：`faceApplySync(..., full=true)` 先清空本地再落库。
+
+**一个不可逆点**：向量一旦 commit 进 git 历史就**永久留存**。删词条/删文件只删工作副本，
+历史里的 base64 向量仍可 `git log` 翻出来。仓库是私有 SSH 裸仓、不推 GitHub；
+但**删除 ≠ 消失**，别指望删了能抹掉。
+
 ## 关联
 
 - API server 通用规则（端点表 / 鉴权归属 / 记指纹不记明文）：`hermes-api-server-integration`

@@ -5,8 +5,52 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-当前版本 **手机端 0.6.0 / `versionCode` 15，眼镜端 0.5.10 / `versionCode` 13**（已发布 [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)）。
+当前版本 **手机端 0.6.2 / `versionCode` 17，眼镜端 0.5.10 / `versionCode` 13**（手机端 0.6.2 未发布；最近已发布版本是 [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)）。
 v0.1.0 之前的所有工作都在同一条开发线上完成，下方按日期逐段列出，方便追溯每项能力是什么时候落地的。
+
+## [Unreleased] — 2026-12-30
+
+仅手机端 bump：`versionName` `0.6.1` → `0.6.2`，`versionCode` 16 → 17；眼镜端未动（`0.5.10` / 13）。协议未变（未新增帧），可与旧眼镜端混装。
+
+### Added — 手机 chat 预览图人脸框 + 长按改人名（手机端）
+
+- **识别到的人脸在 chat 预览图上画框**：`FaceRecognizer.analyze()` 把已选出的最大脸的 ML Kit `boundingBox`
+  按解码图宽高归一化成 `[l,t,r,b]`（0..1）随 `Recog.box` 返回；`message` 表 DB v10 → v11 新增 `face_box TEXT`，
+  `insertFaceImage` 识别完把框格式化（4 位小数）和结果一起写入（`setFaceResult(..., box)`）；
+  `ImageBubble` 在图片上叠一层 `Canvas(matchParentSize)` 按归一化坐标画紫色圆角描边（`accent3`）。
+  只框最大那张脸；`face.unknown` 也画框；`face.noface` / 报错无框；老消息 `face_box=''` 不画框（不重跑识别）。
+- **长按已识别的姓名结果行改人名**：`face.match|姓名` 的紫色结果块挂 `combinedClickable` 长按 →
+  弹「更改人名」框（预填当前姓名，「放弃 / 确认」）→ 本条结果改成新名，并重新分析这张图拿 embedding 后
+  `db.faceEnroll(新名, "", v)` 把这张脸学到新名字名下（已有同名就加模板、没有就新建人；不改旧人的名字、
+  不删旧模板），最后回推眼镜 `T_FACE` 刷新该条。`face.noface` / `face.error` 行不可改。
+  新增 i18n `face.rename.title` / `face.rename.done`（中英）。
+
+### Added — 手机自动探测/回写内网地址（手机端）
+
+- `App.kt` 新增 `ensureLan()`：原 `base_lan` 探活不通时，按手机当前 Wi-Fi / 以太网网段（最多扫 /24，48 并发）扫该 agent 的端口 + `/p/<profile>/health`，命中即把新地址写回 `base_lan` 并提示「内网地址已更新：<base>」。
+- 蜂窝网（无内网 IPv4 前缀）直接走外网、不做内网探活；内网不可达的负缓存 30s（`FAIL_TTL_MS`），网络变化即清。
+- 新增 i18n `agent.lanUpdated`（中英）。
+
+### Added — 人脸库跨主机同步：common wiki 当交换通道（agent + 手机端）
+
+- **`face.py export / import / migrate` 三个子命令**（stdlib-only，不需要 venv）：`face.db` 是每台主机各自的运行时缓存，
+  跨主机共享走 common wiki 里的独立目录 `人脸库/<词条名>/`：`person.json`（元信息）+ 一条模板一个
+  `tpl-<sha16>.json`（base64 float32×512）。文件名 = 向量内容 sha16 → 同一条模板在任何机器同名同内容 → git 自动合并。
+- **`person_id` 改用 wiki 词条名**（不再是随机 hex）→ 跨主机同一个人天然落同一条记录；手机端新建人物用**人名**当主键，
+  电脑端 export/import 按 name 去 wiki 解析成词条名。**wiki 没词条 → 回落用名字本身**（`sync_server` 新建、
+  `face.py migrate` 目标、`export_db` 目录名三处同口径；不统一会 export 按名建目录、import 找不到原 hex 行 → 重复建人）。
+- **`migrate`**：一次性把旧库 hex id 映射成词条名（输出 `mapped` / `unmapped`，不覆盖已有 id）。
+- 人物词条只写元信息（模板数 / 模型版本 / 时间 / 模板文件位置），向量正文不入词条。
+- `sync_server.py` 在手机推 dirty 之后顺手 `export` 一次进 vault（能定位到 vault 时才做）。
+- 新增 `hermes/skills/lingjindu/scripts/facevault.py`（db ↔ vault 的共享转换层，stdlib-only）。
+
+### Changed — 手机人脸同步改为全量覆盖（手机端）
+
+- `App.kt` 同步请求 `since` 恒 0（`library_revision` 是每个库自己的计数、跨主机不可比 → 增量会漏拉/重复拉）；
+  `Db.faceApplySync(..., full=true)` 先清空本地 `face_person` / `face_template` 再按电脑端结果落库；
+  `faceEnroll` 新建人物时 person_id 用名字，并支持按 person_id 查同名。
+- 真机验证（0.6.2）：手机推 16 个本地新人 → 电脑库 4 人 → 20 人 → export 20 个目录 → 回推全量后手机 20 人 / 31 模板、
+  dirty 清零、无 hex id 残留；修了「6 个 wiki 无词条的人 export 按名建目录、import 出重复人（dupes=6）」的 bug。
 
 ## [v0.6.0] — 2026-12-18
 
@@ -547,6 +591,7 @@ v0.1.1 之后的工作：两端 `versionName` 统一升到 `0.1.3`，`versionCod
 - 公共 wiki 词条 `wiki/物品/灵津渡.md` 记的是本裸机双端版（原名「小裤裤眼镜版」，2026-12-01 改名），
   与同名 AIUI 版是两套实现，别混。
 
+[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.0...HEAD
 [v0.6.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0
 [v0.5.7]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7
 [v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5

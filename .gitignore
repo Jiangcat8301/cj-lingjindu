@@ -22,3 +22,7 @@ phone/icon*.png
 glasses/icon*.png
 glasses/project-ai-md/Design.md
 phone/project-ai-md/Design.md
+
+# Python 字节码
+__pycache__/
+*.pyc

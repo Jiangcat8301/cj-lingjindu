@@ -31,6 +31,9 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import facevault  # noqa: E402
+
 MATCH_T = 0.275
 DUP_T = 0.80
 MAX_TEMPLATES = 10
@@ -47,6 +50,11 @@ def resolve_root(arg):
     if os.environ.get("CJ_LINGJINDU_DIR"):
         return os.path.abspath(os.environ["CJ_LINGJINDU_DIR"]), "env"
     return os.path.abspath(os.path.join(os.getcwd(), "cj-lingjindu")), "default"
+
+
+def resolve_vault(arg):
+    """定位 common wiki 工作副本；找不到返回 None（None = 只服务手机，不写 vault）。"""
+    return facevault.resolve_vault(arg)
 
 
 def lan_ip():
@@ -98,7 +106,7 @@ def dot(a, b):
     return sum(x * y for x, y in zip(a, b))
 
 
-def handle_sync(root, payload):
+def handle_sync(root, payload, vault=None):
     db_path = os.path.join(root, "face.db")
     if not os.path.isfile(db_path):
         raise RuntimeError("not_initialized")
@@ -126,6 +134,12 @@ def handle_sync(root, payload):
             if lid:
                 row = con.execute(
                     "SELECT * FROM person WHERE person_id=? AND deleted=0", (lid,)).fetchone()
+            if row is None and vault:
+                # 主键 = wiki 词条名（决策①）：手机按人名推上来的，落到词条名那条记录上
+                entry = facevault.resolve_entry(vault, name)
+                if entry:
+                    row = con.execute(
+                        "SELECT * FROM person WHERE person_id=? AND deleted=0", (entry,)).fetchone()
             if row is None:
                 # 同名且确实是同一张脸（cos≥MATCH_T）才并入，避免同名不同人被吞
                 for cand in con.execute(
@@ -138,7 +152,13 @@ def handle_sync(root, payload):
                         break
             now = now_iso()
             if row is None:
-                pid = lid or os.urandom(8).hex()
+                # 主键 = wiki 词条名（决策①）；wiki 没词条时回落到手机给的 id / 随机 id
+                pid = ""
+                if vault:
+                    pid = facevault.resolve_entry(vault, name) or ""
+                if not pid:
+                    # 词条不存在 → 用名字本身当主键（与 export 目录名、手机端一致）
+                    pid = name.strip() or lid or os.urandom(8).hex()
                 if con.execute("SELECT 1 FROM person WHERE person_id=?", (pid,)).fetchone():
                     pid = os.urandom(8).hex()
                 con.execute(
@@ -198,7 +218,7 @@ def handle_sync(root, payload):
         con.close()
 
 
-def make_handler(root, keys, stop_flag):
+def make_handler(root, keys, stop_flag, vault=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -234,7 +254,14 @@ def make_handler(root, keys, stop_flag):
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 payload = json.loads(self.rfile.read(n).decode("utf-8"))
-                resp = handle_sync(root, payload)
+                resp = handle_sync(root, payload, vault)
+                # 手机推上来的新人脸要落到 git 通道（common wiki「人脸库/」），
+                # 否则其它主机拉不到 —— 同步服务顺手 export 一次
+                if vault:
+                    try:
+                        facevault.export_db(os.path.join(root, "face.db"), vault)
+                    except Exception:  # noqa: BLE001
+                        pass
             except Exception as e:  # noqa: BLE001
                 self._send(500, {"ok": False, "error": str(e)})
                 return
@@ -244,9 +271,9 @@ def make_handler(root, keys, stop_flag):
     return Handler
 
 
-def serve(root, keys, port, idle, max_s, ready_path=None):
+def serve(root, keys, port, idle, max_s, ready_path=None, vault=None):
     stop_flag = {"done": False}
-    srv = ThreadingHTTPServer(("0.0.0.0", port), make_handler(root, keys, stop_flag))
+    srv = ThreadingHTTPServer(("0.0.0.0", port), make_handler(root, keys, stop_flag, vault))
     srv.timeout = 1.0
     host = lan_ip()
     ready = {"sync": {"ready": True, "host": host, "port": srv.server_address[1]}}
@@ -282,6 +309,7 @@ def main():
     ap.add_argument("--detach", action="store_true", help="脱离当前进程后台启动，读完 ready 行后退出")
     ap.add_argument("--_serve", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--_ready", help=argparse.SUPPRESS)
+    ap.add_argument("--vault", help="common wiki 路径（默认 $CJ_FACE_VAULT 或各主机常见位置）")
     args = ap.parse_args()
     root, src = resolve_root(args.root)
     if not args._serve and args.detach:
@@ -290,6 +318,8 @@ def main():
             f"lingjindu-sync-{os.getpid()}.json")
         cmd = [sys.executable, os.path.abspath(__file__), "--root", root, "--port", str(args.port),
                "--idle", str(args.idle), "--max", str(args.max), "--_serve", "--_ready", ready_file]
+        if args.vault:
+            cmd += ["--vault", args.vault]
         if os.name == "nt":
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=0x00000008 | 0x00000200)
@@ -320,7 +350,7 @@ def main():
     if not keys:
         print(json.dumps({"sync": {"ready": False, "error": "no_api_key"}}, ensure_ascii=False))
         sys.exit(1)
-    serve(root, keys, args.port, args.idle, args.max, args._ready)
+    serve(root, keys, args.port, args.idle, args.max, args._ready, resolve_vault(args.vault))
 
 
 if __name__ == "__main__":

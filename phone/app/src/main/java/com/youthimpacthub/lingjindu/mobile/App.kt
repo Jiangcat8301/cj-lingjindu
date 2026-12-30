@@ -1210,15 +1210,18 @@ class AppState(private val ctx: Context) {
     private suspend fun basesFor(a: Agent): List<String> {
         val lan = a.baseLan.ifBlank { a.base }
         val wan = a.baseWan
-        if (netMode == NetMode.Lan && lan.isNotBlank()) return listOf(lan)
         if (netMode == NetMode.Wan && wan.isNotBlank()) return listOf(wan)
-        if (lan.isBlank()) return listOf(wan)
-        if (wan.isBlank()) return listOf(lan)
-        return if (lanAlive(a, lan)) listOf(lan, wan) else listOf(wan, lan)
+        if (lan.isBlank() && wan.isNotBlank()) return listOf(wan)
+        if (netMode == NetMode.Lan && lan.isNotBlank()) return listOf(ensureLan(a) ?: lan)
+        if (wan.isBlank()) return listOf(ensureLan(a) ?: lan)
+        // 当前不在 Wi-Fi / 以太网（蜂窝）→ 直接走外网，别花 8s 去试连不上的内网
+        if (ownLanIpv4Prefix() == null) return listOf(wan)
+        val ok = ensureLan(a)
+        return if (ok != null) listOf(ok, wan) else listOf(wan, lan)
     }
 
-    /** agent id → (上次探活时刻, 内网是否通)。网络一变就清（ConcurrentHashMap：网络回调线程也会清） */
-    private val lanProbe = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Boolean>>()
+    /** agent id → (上次探活时刻, 可达的内网 base；空串 = 不可达)。网络一变就清（ConcurrentHashMap：网络回调线程也会清） */
+    private val lanProbe = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
 
     /**
      * 切网（Wi-Fi ↔ 蜂窝 / 换 Wi-Fi）后探活缓存必须失效：否则 TTL 内仍认为内网通，
@@ -1234,14 +1237,108 @@ class AppState(private val ctx: Context) {
         } catch (_: Throwable) {}
     }
 
-    /** 内网是否可达：10 分钟内探过的直接复用，过期才真探一次。 */
-    private suspend fun lanAlive(a: Agent, lan: String): Boolean {
+    /**
+     * 可达的内网 base：10 分钟内探过的直接复用；旧地址不通时在同一 Wi-Fi / 以太网网段里
+     * 按该 agent 的端口与 `/p/<profile>` 路径扫一遍 `/health`，命中就把新地址写回 base_lan
+     * （换 Wi-Fi 后电脑局域网 IP 会变，端口固定）。null = 内网不可达。
+     */
+    private suspend fun ensureLan(a: Agent, force: Boolean = false): String? {
         val now = System.currentTimeMillis()
-        lanProbe[a.id]?.let { (at, ok) -> if (now - at < PROBE_TTL_MS) return ok }
-        val ok = Net.health(lan)
-        lanProbe[a.id] = now to ok
-        return ok
+        if (ownLanIpv4Prefix() == null) {     // 蜂窝网：内网不可能通，别白等 2s 探活
+            lanProbe[a.id] = now to ""
+            return null
+        }
+        lanProbe[a.id]?.let { (at, base) ->
+            val ttl = if (base.isBlank()) FAIL_TTL_MS else PROBE_TTL_MS
+            if (!force && now - at < ttl) return base.ifBlank { null }
+        }
+        val lan = a.baseLan.ifBlank { a.base }
+        if (lan.isNotBlank() && Net.health(lan)) {
+            lanProbe[a.id] = now to lan
+            return lan
+        }
+        val found = scanLanBase(a)
+        android.util.Log.i("lingjindu", "ensureLan: lan=$lan fail, scan=$found")
+        lanProbe[a.id] = now to (found ?: "")
+        if (found != null) {
+            db.updateAgent(a.id, a.alias, found, a.baseWan, a.note)
+            ui {
+                agents = db.agents()
+                active = agents.firstOrNull { it.active }
+                toast = String.format(Locale.getDefault(), t("agent.lanUpdated", lang), found)
+            }
+        }
+        return found
     }
+
+    /**
+     * 在手机当前局域网网段里扫固定端口 + `/p/<profile>/health`，命中返回新 base。
+     * shortcut: 只扫本机所在网段（前缀比 /22 还宽时按本机 /24 扫）；酒店 Wi-Fi 开 AP 隔离时扫不到，
+     * 升级时机：需要跨网段 / 越过 AP 隔离时，改成让 agent 从外网回报自己的内网 IP。
+     */
+    private suspend fun scanLanBase(a: Agent): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val tmpl = listOf(a.baseLan, a.base, a.baseWan).firstOrNull { it.isNotBlank() } ?: return@withContext null
+        val u = android.net.Uri.parse(tmpl)
+        val port = if (u.port > 0) u.port else 80
+        val path = (u.path ?: "").trimEnd('/')
+        val (ownIp, prefix) = ownLanIpv4Prefix() ?: return@withContext null
+        val eff = if (prefix < 22) 24 else prefix
+        val mask = (0xFFFFFFFFL shl (32 - eff)) and 0xFFFFFFFFL
+        val ipL = ipToLong(ownIp)
+        val first = (ipL and mask) + 1
+        val last = ((ipL and mask) or (mask.inv() and 0xFFFFFFFFL)) - 1
+        val targets = ArrayList<Long>()
+        var v = first
+        while (v <= last) {
+            if (v != ipL) targets.add(v)
+            v++
+        }
+        if (targets.isEmpty()) return@withContext null
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(48)
+        val ecs = java.util.concurrent.ExecutorCompletionService<String?>(pool)
+        for (t in targets) ecs.submit(java.util.concurrent.Callable<String?> {
+            val base = "http://${longToIp(t)}:$port$path"
+            if (probeHealth(base)) base else null
+        })
+        try {
+            var left = targets.size
+            while (left-- > 0) {
+                val r = try { ecs.take().get() } catch (e: Throwable) { null }
+                if (r != null) return@withContext r
+            }
+            null
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /** 当前网络是 Wi-Fi / 以太网时返回（本机 IPv4, 前缀长度）；蜂窝网返回 null（不扫内网）。 */
+    private fun ownLanIpv4Prefix(): Pair<String, Int>? = try {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val net = cm.activeNetwork
+        val caps = net?.let { cm.getNetworkCapabilities(it) }
+        val isLan = caps != null && (
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))
+        if (isLan) {
+            val la = cm.getLinkProperties(net)?.linkAddresses?.firstOrNull { it.address is java.net.Inet4Address }
+            val ip = (la?.address as? java.net.Inet4Address)?.hostAddress
+            if (ip != null) ip to la.prefixLength else null
+        } else null
+    } catch (t: Throwable) { null }
+
+    private fun probeHealth(base: String): Boolean = try {
+        val c = java.net.URL("$base/health").openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 300
+        c.readTimeout = 600
+        try { c.responseCode == 200 } finally { c.disconnect() }
+    } catch (t: Throwable) { false }
+
+    private fun ipToLong(ip: String): Long =
+        ip.split('.').fold(0L) { acc, p -> (acc shl 8) or (p.toLongOrNull() ?: 0L) }
+
+    private fun longToIp(v: Long): String =
+        "${(v shr 24) and 255}.${(v shr 16) and 255}.${(v shr 8) and 255}.${v and 255}"
 
     /** 编辑 agent：alias / 内网地址 / 外网地址 / 说明。 */
     fun editAgent(id: String, alias: String, baseLan: String, baseWan: String, note: String) {
@@ -1321,6 +1418,7 @@ class AppState(private val ctx: Context) {
     }
 
     fun activateAgent(id: String) {
+        lanProbe.remove(id)       // 换 agent 就重新探一次内网（负缓存别带过来）
         db.activate(id)
         agents = db.agents()
         active = agents.firstOrNull { it.active }
@@ -1682,9 +1780,30 @@ class AppState(private val ctx: Context) {
             val nm = r.embedding?.let { db.faceMatch(it) }
             if (nm != null) "face.match|$nm" else "face.unknown"
         }
-        db.setFaceResult(taskId, out)
+        val box = r.box?.joinToString(",") { String.format(java.util.Locale.US, "%.4f", it) }
+        db.setFaceResult(taskId, out, box)
         if (glassesConnected) link.sendFaceResult(msgId, out)
         ui { if (sessionId == finalSid) messages = db.messages(finalSid) }
+    }
+
+    /** 长按识别结果改人名：改本条结果 + 把这张脸以新名字入库（同名加模板/没有就新建）+ 回推眼镜。 */
+    fun renameFaceFromMessage(msg: Msg, newName: String) {
+        val nm = newName.trim()
+        if (nm.isEmpty() || nm == msg.faceResult.removePrefix("face.match|") || msg.imgPath.isBlank()) return
+        val imgPath = msg.imgPath
+        val task = msg.faceTask
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val r = FaceRecognizer.analyze(ctx, java.io.File(imgPath))
+            val v = r.embedding
+            if (r.key.isBlank() && v != null) db.faceEnroll(nm, "", v)
+            db.setFaceResult(task, "face.match|$nm")
+            if (glassesConnected) link.sendFaceResult(msg.id, "face.match|$nm")
+            ui {
+                faceCount = db.faceCount()
+                sessionId?.let { messages = db.messages(it) }
+                toast = String.format(Locale.getDefault(), t("face.rename.done", lang), nm)
+            }
+        }
     }
 
     /* ---------- 人脸库：入库（chat 图片下方「人脸入库」按钮触发） ---------- */
@@ -1757,8 +1876,8 @@ class AppState(private val ctx: Context) {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             var errKey = ""
             try {
-                val base = a.baseLan.ifBlank { a.base }
-                if (base.isBlank() || !Net.health(base)) {
+                val base = ensureLan(a, force = true)
+                if (base == null) {
                     errKey = "face.syncWifi"
                     throw IllegalStateException("lan unreachable")
                 }
@@ -1808,7 +1927,8 @@ class AppState(private val ctx: Context) {
                         merged[k] = m.optString(k)
                     }
                 }
-                db.faceApplySync(persons, merged)
+                // since=0 全量拉 → 本地库以电脑端为准整体覆盖（多余残留清掉）
+                db.faceApplySync(persons, merged, full = true)
                 val rev = resp.optInt("library_revision", faceSyncRev)
                 val now = System.currentTimeMillis()
                 Prefs.setFaceSync(ctx, now, rev)
@@ -1846,7 +1966,9 @@ class AppState(private val ctx: Context) {
     /** 同步请求体：since + dirty（本地入库但还没同步给电脑的人，带模板向量）。 */
     private fun buildSyncPayload(): String {
         val root = JSONObject()
-        root.put("since", faceSyncRev)
+        // since 恒 0 = 全量同步：library_revision 是每库自己的计数，跨主机不可比
+        // （多主库下 since 域不同 → 漏拉/重复拉）→ 拉全库覆盖，数据量很小（4 人 15 模板）。
+        root.put("since", 0)
         val dirty = JSONArray()
         for (p in db.faceDirty()) {
             val po = JSONObject().put("person_id", p.personId).put("name", p.name).put("note", p.note)
@@ -3061,6 +3183,7 @@ internal const val IMAGE_PLACEHOLDER = "[图片]"
 
 /** 内网探活结果的复用时长：10 分钟内再发消息不重复探。 */
 private const val PROBE_TTL_MS = 10 * 60_000L
+private const val FAIL_TTL_MS = 30_000L      // 内网不可达的负缓存只留 30s：换网/开机后马上能再扫
 
 @Composable
 private fun TabIcon(

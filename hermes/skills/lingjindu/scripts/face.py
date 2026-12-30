@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""灵津渡 · 电脑端人脸库（唯一真源）工具。
+"""灵津渡 · 电脑端人脸库（运行时缓存）+ common wiki 向量库互转。
+
+子命令：
+  check    检查本机是否已初始化（venv / 依赖 / 模型 / 数据库），只读，stdlib-only
+  init     初始化（建 venv、装依赖、下模型、建库），幂等，stdlib-only
+  enroll   录入一张照片（检测→对齐→embedding→查重/冲突→写库），需在 venv python 下跑
+  list     列出人脸库里的人
+  export   本地 face.db → common wiki「人脸库/」目录（一条模板一文件），stdlib-only
+  import   common wiki「人脸库/」目录 → 本地 face.db（跨机合并的落点），stdlib-only
+  migrate  旧库随机 hex person_id → wiki 词条名（主键改造的一次性迁移），stdlib-only
 
 子命令：
   check    检查本机是否已初始化（venv / 依赖 / 模型 / 数据库），只读，stdlib-only
@@ -28,6 +37,9 @@ import sys
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import facevault  # noqa: E402
 
 MODEL_VERSION = "ghostface_fp32"
 GHOST_NAME = "ghostface_fp32.onnx"
@@ -381,6 +393,26 @@ def now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+def resolve_vault(arg):
+    """定位 common wiki 工作副本；找不到返回 None。"""
+    return facevault.resolve_vault(arg)
+
+
+def canonical_id(vault, name):
+    """人名 → 人脸库主键：优先 wiki 词条名，其次原名（去空白）。
+
+    返回 (pid, entry_found)：entry_found=False 表示 wiki 里还没有这个词条
+    → 词条是主键与事实源，应先按 vault-common-wiki 规则把词条建出来。
+    """
+    n = (name or "").strip()
+    if not vault:
+        return n, False
+    entry = facevault.resolve_entry(vault, n)
+    if entry:
+        return entry, True
+    return n, False
+
+
 def cmd_enroll(args):
     root, _src = resolve_root(args.root)
     db = os.path.join(root, "face.db")
@@ -412,10 +444,17 @@ def cmd_enroll(args):
             best = {"cos": cos, "name": r["name"], "person_id": r["person_id"], "template_id": r["id"]}
 
     now = now_iso()
+    # 主键 = wiki 词条名 → 先按 person_id 找，找不到再按 name 找（旧库遗留）
+    pid_new, entry_found = canonical_id(resolve_vault(args.vault), args.name)
     same = con.execute(
-        "SELECT person_id, revision FROM person WHERE name=? AND deleted=0 ORDER BY revision DESC LIMIT 1",
-        (args.name,),
+        "SELECT person_id, revision FROM person WHERE person_id=? AND deleted=0",
+        (pid_new,),
     ).fetchone()
+    if same is None:
+        same = con.execute(
+            "SELECT person_id, revision FROM person WHERE name=? AND deleted=0 ORDER BY revision DESC LIMIT 1",
+            (args.name,),
+        ).fetchone()
 
     if same:
         if best and best["person_id"] == same["person_id"] and best["cos"] >= DUP_T:
@@ -441,7 +480,9 @@ def cmd_enroll(args):
                  "matched_name": best["name"], "cos": round(best["cos"], 4),
                  "hint": "这张脸已命中库里的人；确认不是同一人请加 --force"})
             sys.exit(1)
-        pid = os.urandom(8).hex()
+        # 主键 = wiki 词条名（决策①）：跨主机天然同一个人同一条记录。
+        # wiki 里没有对应词条时先回落用原名，并报 needs_entry 让 agent 去建词条。
+        pid = pid_new
         action = "person_created"
         con.execute(
             "INSERT INTO person(person_id,name,note,revision,created_at,updated_at,deleted) "
@@ -463,6 +504,8 @@ def cmd_enroll(args):
     con.close()
     out({"ok": True, "action": action, "person_id": pid, "name": args.name,
          "templates": count, "revision": rev, "faces": info["faces"],
+         "wiki_entry": bool(entry_found),
+         "needs_entry": None if entry_found else args.name,
          "best_match": None if not best else {"name": best["name"], "cos": round(best["cos"], 4)}})
 
 
@@ -485,6 +528,96 @@ def cmd_list(args):
          "count": len(rows), "library_revision": rev})
 
 
+
+# ------------------------------------------------- common wiki 向量库互转
+#
+# 目录结构（common vault 根下，决策②独立目录）：
+#   <vault>/人脸库/<词条名>/person.json      元信息（name/note/revision/updated_at）
+#   <vault>/人脸库/<词条名>/tpl-<sha16>.json 一条模板一文件（向量 base64）
+#
+# git 通道：common wiki 仓本身就是通道 → pull 完 import，录完 export + commit。
+# 文件名用向量内容的 sha16 → 同一条模板在任何机器生成都是同名同内容 → git 自动合并。
+
+def _open_db(root):
+    db = os.path.join(root, "face.db")
+    if not os.path.isfile(db):
+        out({"ok": False, "error": "not_initialized"})
+        sys.exit(2)
+    con = sqlite3.connect(db)
+    con.row_factory = sqlite3.Row
+    return con, db
+
+
+def cmd_export(args):
+    """本地 face.db → common wiki「人脸库/」目录。"""
+    root, _src = resolve_root(args.root)
+    vault = resolve_vault(args.vault)
+    if not vault:
+        out({"ok": False, "error": "vault_not_found",
+             "hint": "用 --vault <common wiki 路径> 指定，或设环境变量 CJ_FACE_VAULT"})
+        sys.exit(2)
+    db = os.path.join(root, "face.db")
+    if not os.path.isfile(db):
+        out({"ok": False, "error": "not_initialized"})
+        sys.exit(2)
+    written, missing_entry = facevault.export_db(db, vault)
+    out({"ok": True, "vault": vault, "written": written,
+         "missing_entry": missing_entry,
+         "hint": None if not missing_entry else
+                 "这些人在 common wiki 里还没有词条 → 先建词条（vault-common-wiki），再 export"})
+
+
+def cmd_import(args):
+    """common wiki「人脸库/」目录 → 本地 face.db（跨机合并的落点）。"""
+    root, _src = resolve_root(args.root)
+    vault = resolve_vault(args.vault)
+    if not vault:
+        out({"ok": False, "error": "vault_not_found"})
+        sys.exit(2)
+    db = os.path.join(root, "face.db")
+    if not os.path.isfile(db):
+        out({"ok": False, "error": "not_initialized"})
+        sys.exit(2)
+    imported = facevault.import_db(db, vault, now=now_iso())
+    out({"ok": True, "vault": vault, "imported": imported, "count": len(imported)})
+
+
+def cmd_migrate(args):
+    """旧库随机 hex person_id → wiki 词条名（主键改造的一次性迁移）。
+
+    按 person.name 去 common wiki 找词条；找到就把 person_id 与其模板的 person_id 一起改。
+    找不到的保持原样并在输出里列出（需先建词条）。
+    """
+    root, _src = resolve_root(args.root)
+    vault = resolve_vault(args.vault)
+    if not vault:
+        out({"ok": False, "error": "vault_not_found"})
+        sys.exit(2)
+    con, _db = _open_db(root)
+    persons = con.execute("SELECT person_id, name, revision FROM person").fetchall()
+    mapped, unmapped = [], []
+    for p in persons:
+        # 词条名优先；wiki 没这个词条时退回用名字本身当主键（与 export 的目录名一致）
+        entry = facevault.resolve_entry(vault, p["name"]) or (p["name"] or "").strip()
+        if not entry or entry == p["person_id"]:
+            if not entry:
+                unmapped.append({"person_id": p["person_id"], "name": p["name"]})
+            continue
+        # 目标 id 已被别人占用 → 跳过，不覆盖
+        if con.execute("SELECT 1 FROM person WHERE person_id=?", (entry,)).fetchone():
+            unmapped.append({"person_id": p["person_id"], "name": p["name"],
+                             "error": "target_taken", "target": entry})
+            continue
+        con.execute("UPDATE template SET person_id=? WHERE person_id=?",
+                    (entry, p["person_id"]))
+        con.execute("UPDATE person SET person_id=? WHERE person_id=?", (entry, p["person_id"]))
+        mapped.append({"old": p["person_id"], "new": entry, "name": p["name"]})
+    con.commit()
+    con.close()
+    out({"ok": True, "mapped": mapped, "unmapped": unmapped,
+         "note": "unmapped 的人要么 wiki 里没词条（先建词条再跑一次），要么目标 id 已被占用"})
+
+
 def main():
     ap = argparse.ArgumentParser(description="灵津渡电脑端人脸库")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -492,11 +625,15 @@ def main():
     def add_root(p):
         p.add_argument("--root", help="数据目录（默认 $CJ_LINGJINDU_DIR 或 <cwd>/cj-lingjindu）")
 
+    def add_vault(p):
+        p.add_argument("--vault", help="common wiki 路径（默认 $CJ_FACE_VAULT 或各主机常见位置）")
+
     add_root(sub.add_parser("check"))
     add_root(sub.add_parser("init"))
     add_root(sub.add_parser("list"))
     p = sub.add_parser("enroll")
     add_root(p)
+    add_vault(p)
     p.add_argument("--image", required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--pick", type=int, default=None, help="多脸照片选第 N 张脸（从左到右，1 起）；默认取最大框")
@@ -504,8 +641,19 @@ def main():
     p.add_argument("--source", default="hermes-agent")
     p.add_argument("--force", action="store_true", help="命中已有其他人的脸时仍然写入")
 
+    p = sub.add_parser("export")
+    add_root(p)
+    add_vault(p)
+    p = sub.add_parser("import")
+    add_root(p)
+    add_vault(p)
+    p = sub.add_parser("migrate")
+    add_root(p)
+    add_vault(p)
+
     args = ap.parse_args()
-    {"check": cmd_check, "init": cmd_init, "enroll": cmd_enroll, "list": cmd_list}[args.cmd](args)
+    {"check": cmd_check, "init": cmd_init, "enroll": cmd_enroll, "list": cmd_list,
+     "export": cmd_export, "import": cmd_import, "migrate": cmd_migrate}[args.cmd](args)
 
 
 if __name__ == "__main__":

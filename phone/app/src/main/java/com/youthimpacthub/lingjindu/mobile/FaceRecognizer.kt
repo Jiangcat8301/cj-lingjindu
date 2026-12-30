@@ -195,8 +195,9 @@ object FaceRecognizer {
         return bytes
     }
 
-    /** 识别结果：key 非空 = 出错 / 没检测到人脸（tf 的 key）；key 空 = 成功，embedding 是 512 维 L2 归一化向量。 */
-    class Recog(val key: String, val embedding: FloatArray? = null)
+    /** 识别结果：key 非空 = 出错 / 没检测到人脸（tf 的 key）；key 空 = 成功，embedding 是 512 维 L2 归一化向量。
+     *  box = 最大那张脸的框，归一化 [l,t,r,b]（0..1，相对 analyze 解码后的图）；没人脸/出错为 null。 */
+    class Recog(val key: String, val embedding: FloatArray? = null, val box: FloatArray? = null)
 
     /** 分析一张图片：检测（最大脸）→ 对齐 → embedding。查库 / 入库由调用方拿 embedding 后做。 */
     suspend fun analyze(ctx: Context, file: File): Recog = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -205,9 +206,15 @@ object FaceRecognizer {
             val faces = Tasks.await(getDetector().process(InputImage.fromBitmap(bmp, 0)))
             val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 ?: return@withContext Recog("face.noface")
+            val bb = face.boundingBox
+            val bw = bmp.width.toFloat(); val bh = bmp.height.toFloat()
+            val box = floatArrayOf(
+                (bb.left / bw).coerceIn(0f, 1f), (bb.top / bh).coerceIn(0f, 1f),
+                (bb.right / bw).coerceIn(0f, 1f), (bb.bottom / bh).coerceIn(0f, 1f),
+            )
             val crop = align(bmp, face) ?: return@withContext Recog("face.noface")
             val s = getSession(ctx) ?: return@withContext Recog("face.error|model")
-            Recog("", embed(s, crop))
+            Recog("", embed(s, crop), box)
         } catch (t: Throwable) {
             Log.w(TAG, "analyze: $t")
             Recog("face.error|" + (t.message ?: t.javaClass.simpleName))

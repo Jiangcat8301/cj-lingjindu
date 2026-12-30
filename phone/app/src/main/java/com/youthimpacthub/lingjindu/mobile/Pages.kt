@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,9 +61,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -134,6 +138,8 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
     var zoomPath by remember { mutableStateOf<String?>(null) }
     /** 正在为哪条图片消息录入人脸（null = 没开弹窗） */
     var enrollMsg by remember { mutableStateOf<Msg?>(null) }
+    /** 正在改哪条已识别消息的人名（长按结果行触发；null = 没开弹窗） */
+    var renameMsg by remember { mutableStateOf<Msg?>(null) }
     /** 已展开过程行的消息 id 集合（折叠态默认收起） */
     var expandedSteps by remember(state.sessionId) { mutableStateOf(setOf<Long>()) }
 
@@ -232,7 +238,8 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                                         TimeStamp(fmtMsg(row.msg.ts),
                                             center = state.timeMode == TimeMode.PerBatch)
                                     }
-                                    MessageBubble(row.msg, state, onEnroll = { enrollMsg = it }, onDiscard = { state.discardFaceMessage(it) }) { zoomPath = it }
+                                    MessageBubble(row.msg, state, onEnroll = { enrollMsg = it },
+                                        onDiscard = { state.discardFaceMessage(it) }, onRename = { renameMsg = it }) { zoomPath = it }
                                 }
                                 is ChatRow.StepRow -> StepLine(row.step, state.liveStepId,
                                     state.liveStepSince, state.lang)
@@ -309,6 +316,18 @@ fun ChatPage(state: AppState, scope: CoroutineScope) {
                 onConfirm = { name, note ->
                     enrollMsg = null
                     state.enrollFaceFromMessage(m, name, note)
+                },
+            )
+        }
+        // 改人名弹窗（长按已识别的姓名结果行触发）
+        renameMsg?.let { m ->
+            RenameFaceDialog(
+                lang = state.lang,
+                initial = m.faceResult.removePrefix("face.match|"),
+                onDismiss = { renameMsg = null },
+                onConfirm = { name ->
+                    renameMsg = null
+                    state.renameFaceFromMessage(m, name)
                 },
             )
         }
@@ -616,7 +635,7 @@ private fun ClarifyCard(m: Msg, state: AppState) {
 }
 
 @Composable
-private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onDiscard: (Msg) -> Unit, onZoom: (String) -> Unit) {
+private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onDiscard: (Msg) -> Unit, onRename: (Msg) -> Unit, onZoom: (String) -> Unit) {
     if (m.role == "approval") { ApprovalCard(m, state); return }
     if (m.role == "clarify") { ClarifyCard(m, state); return }
     if (m.mediaKind == "audio") {
@@ -624,14 +643,14 @@ private fun MessageBubble(m: Msg, state: AppState, onEnroll: (Msg) -> Unit, onDi
         return
     }
     if (m.attach.isBlank()) {
-        if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onDiscard, onZoom)
+        if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onDiscard, onRename, onZoom)
         else Bubble(m.content, mine = m.role == "user", error = m.role == "error")
         return
     }
     // 带附件的用户消息：图片预览 + 「图标 文件名」行 + 文字（有才显示）
     val files = attachItemsFrom(m.attach)
     Column {
-        if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onDiscard, onZoom)
+        if (m.imgPath.isNotBlank()) ImageBubble(m, state.lang, onEnroll, onDiscard, onRename, onZoom)
         if (files.isNotEmpty()) FileAttachRows(files)
         if (m.content.isNotBlank()) Bubble(m.content, mine = true, error = false)
     }
@@ -708,8 +727,9 @@ private fun AudioBubble(m: Msg, lang: Lang) {
  * 识别中：0.5 opacity 遮罩（浅色白 / 深色黑）+ 转圈 + 「识别中」；结束后图下显示结果：
  * 命中本地库 → 姓名；未录入（face.unknown）→ 「人脸入库」按钮（点了弹人名/备注窗口）。
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onDiscard: (Msg) -> Unit, onZoom: (String) -> Unit) {
+private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onDiscard: (Msg) -> Unit, onRename: (Msg) -> Unit, onZoom: (String) -> Unit) {
     val p = LocalPalette.current
     val dark = LocalDark.current
     val ctx = LocalContext.current
@@ -744,6 +764,27 @@ private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onDiscard: 
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text("▶", color = Color.White, fontSize = 18.sp)
+                            }
+                        }
+                        // 人脸框：归一化 l,t,r,b 叠在图上（Image 无固定高 → 它的 bounds 就是画的图）
+                        val fb = remember(m.faceBox) {
+                            m.faceBox.split(',').mapNotNull { it.trim().toFloatOrNull() }.takeIf { it.size == 4 }
+                        }
+                        if (fb != null) {
+                            val stroke = with(LocalDensity.current) { 2.u().toPx() }
+                            val radius = with(LocalDensity.current) { 4.u().toPx() }
+                            Canvas(Modifier.matchParentSize()) {
+                                val l = fb[0] * size.width
+                                val t = fb[1] * size.height
+                                val r = fb[2] * size.width
+                                val b = fb[3] * size.height
+                                drawRoundRect(
+                                    color = p.accent3,
+                                    topLeft = Offset(l, t),
+                                    size = Size((r - l).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)),
+                                    cornerRadius = CornerRadius(radius, radius),
+                                    style = Stroke(width = stroke),
+                                )
                             }
                         }
                     }
@@ -797,6 +838,12 @@ private fun ImageBubble(m: Msg, lang: Lang, onEnroll: (Msg) -> Unit, onDiscard: 
                     Modifier
                         .clip(RoundedCornerShape(8.u()))
                         .background(p.accent3)
+                        // 命中姓名（face.match）的长按改人名；noface / error 不可改
+                        .then(
+                            if (m.faceResult.startsWith("face.match|"))
+                                Modifier.combinedClickable(onClick = {}, onLongClick = { onRename(m) })
+                            else Modifier,
+                        )
                         .padding(horizontal = 10.u(), vertical = 5.u()),
                 ) {
                     Text(
@@ -1563,6 +1610,42 @@ private fun EnrollFaceDialog(
                     Modifier.weight(1f),
                 ) {
                     if (name.isNotBlank()) onConfirm(name.trim(), note.trim())
+                }
+            }
+        }
+    }
+}
+
+/** 改人名弹窗：人名（预填当前姓名）；按钮「放弃」「确认」。 */
+@Composable
+private fun RenameFaceDialog(
+    lang: Lang,
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String) -> Unit,
+) {
+    val p = LocalPalette.current
+    var name by remember { mutableStateOf(initial) }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.u())).background(p.surface)
+                .padding(20.u()),
+        ) {
+            Text(t("face.rename.title", lang), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(14.u()))
+            Text(t("face.enroll.name", lang), color = p.muted, fontSize = 11.sp)
+            Spacer(Modifier.height(4.u()))
+            BasicTextFieldCompat(name, p) { name = it }
+            Spacer(Modifier.height(16.u()))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.u()), modifier = Modifier.fillMaxWidth()) {
+                DialogBtn(t("face.enroll.discard", lang), p.control, p.text, Modifier.weight(1f)) { onDismiss() }
+                DialogBtn(
+                    t("face.enroll.ok", lang),
+                    if (name.isBlank()) p.muted else p.accent,
+                    p.onAccent,
+                    Modifier.weight(1f),
+                ) {
+                    if (name.isNotBlank()) onConfirm(name.trim())
                 }
             }
         }

@@ -7,9 +7,61 @@ and the project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/)
 
 [中文](./CHANGELOG.md) | **English**
 
-The current version is **phone 0.6.0 / `versionCode` 15, glasses 0.5.10 / `versionCode` 13** (released as [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)).
+The current version is **phone 0.6.2 / `versionCode` 17, glasses 0.5.10 / `versionCode` 13** (phone 0.6.2 is unreleased; the latest release is [v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)).
 Everything before v0.1.0 was developed on one line; the sections below are dated so you can trace when each
 capability landed.
+
+## [Unreleased] — 2026-12-30
+
+Phone only: `versionName` `0.6.1` → `0.6.2`, `versionCode` 16 → 17; glasses untouched (`0.5.10` / 13). No protocol change (no new frame), so it can be mixed with an old glasses app.
+
+### Added — Face box on phone chat preview + long-press to rename (phone)
+
+- **Draw a box around the recognised face on chat previews**: `FaceRecognizer.analyze()` now returns the
+  ML Kit `boundingBox` of the largest face as normalised `[l,t,r,b]` (0..1) through `Recog.box`; the `message`
+  table (DB v10 → v11) adds `face_box TEXT`, written together with the result in `insertFaceImage`
+  (`setFaceResult(..., box)`, 4 decimals); `ImageBubble` overlays a `Canvas(matchParentSize)` that draws a
+  purple rounded stroke (`accent3`) at the normalised coords. Only the largest face is boxed; `face.unknown`
+  gets a box too; `face.noface` / errors get none; old messages (`face_box=''`) show no box (no re-run).
+- **Long-press a matched name chip to rename**: the `face.match|name` chip gets `combinedClickable` long-press →
+  a "Change name" dialog (prefilled with the current name, Discard / Confirm) → the row's result becomes the
+  new name, the image is re-analysed and the face is enrolled under the new name via `db.faceEnroll(newName, "", v)`
+  (adds a template to an existing person or creates a new one; never renames or removes the old person's templates),
+  then `T_FACE` is pushed to the glasses to refresh that row. `face.noface` / `face.error` rows cannot be edited.
+  New i18n keys `face.rename.title` / `face.rename.done` (zh + en).
+
+### Added — Automatic LAN address rediscovery on the phone (phone)
+
+- New `ensureLan()` in `App.kt`: when the stored `base_lan` fails its health probe, scan the phone's current
+  Wi-Fi / ethernet subnet (up to a /24, 48 concurrent) for that agent's port + `/p/<profile>/health`; on a hit the
+  new base is written back to `base_lan` and a toast says "LAN address updated: <base>".
+- On cellular (no LAN IPv4 prefix) go straight to the WAN base without probing; negative cache lasts 30s (`FAIL_TTL_MS`) and is cleared on network changes.
+- New i18n key `agent.lanUpdated` (zh + en).
+
+### Added — Face library sync across hosts via the common wiki (agent + phone)
+
+- **Three new `face.py` subcommands: `export / import / migrate`** (stdlib-only, no venv needed): `face.db` is each
+  host's local runtime cache; cross-host sharing goes through a dedicated directory in the common wiki,
+  `人脸库/<entry-name>/` — `person.json` (metadata) plus one `tpl-<sha16>.json` per template (base64 float32×512).
+  The filename is the sha16 of the vector, so the same template is identically named on any machine → git merges cleanly.
+- **`person_id` is now the wiki entry name** (no more random hex) → the same person lands on the same record on any
+  host. The phone uses the **person name** as the key for new enrolments; the desktop resolves it against the wiki on
+  export/import. **No wiki entry → fall back to the name itself** (same rule in `sync_server` create,
+  `face.py migrate` target and the `export_db` directory name; otherwise export writes a name-keyed directory while
+  import cannot find the old hex row → duplicate people).
+- **`migrate`** maps legacy hex ids to entry names once (reports `mapped` / `unmapped`, never overwrites an existing id).
+- Person entries only carry metadata (template count / model version / time / template file path); vector bodies stay out of the entry.
+- `sync_server.py` also runs `export` into the vault after accepting the phone's dirty payload (only if the vault can be located).
+- New `hermes/skills/lingjindu/scripts/facevault.py` (shared stdlib-only db ↔ vault conversion layer).
+
+### Changed — Phone face sync is now a full replace (phone)
+
+- `App.kt` always sends `since: 0` (`library_revision` is per-library and not comparable across hosts → incremental sync
+  could miss or duplicate records); `Db.faceApplySync(..., full=true)` clears the local `face_person` / `face_template`
+  first and then applies the desktop result; `faceEnroll` creates new people with the name as id and also looks up by person_id.
+- Verified on a real phone (0.6.2): 16 locally enrolled people pushed → desktop library 4 → 20 → export wrote 20
+  directories → full pull back left the phone with 20 people / 31 templates, dirty cleared, no hex ids left; also fixed
+  the duplicate-person bug (6 people with no wiki entry got name-keyed directories on export but import created duplicates, dupes=6).
 
 ## [v0.6.0] — 2026-12-18
 
@@ -617,6 +669,7 @@ on the lens".
 - The public wiki entry `wiki/物品/灵津渡.md` describes this bare-metal two-app version (formerly "小裤裤眼镜版",
   renamed 2026-12-01) — a different implementation from the same-named AIUI version. Don't mix them up.
 
+[Unreleased]: https://github.com/Jiangcat8301/cj-lingjindu/compare/v0.6.0...HEAD
 [v0.6.0]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0
 [v0.5.7]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7
 [v0.1.5]: https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.1.5
