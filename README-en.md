@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.6.0--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.6.2--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -21,22 +21,23 @@ paths, and the glasses-side button interaction is heavily constrained. This proj
 glasses to speak, the phone transcribes it locally, hands it to the machine running your Hermes Agent, and pushes
 the reply back onto the lens. No Rokid SDK, no AIUI, no GMS.
 
-> 🚀 **[v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0) is out** — 2026-12-18. See [CHANGELOG](./CHANGELOG-en.md).
+> 🚀 **[v0.6.2](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.2) is out** — 2026-12-30. See [CHANGELOG](./CHANGELOG-en.md).
 >
-> Highlights: **approval / clarify cards** in the phone chat (approval: 4 buttons Once / This session / Always / Deny;
-> clarify: one full-width row per option plus a custom input; the glasses only show "approve / clarify on the phone" and
-> mirror the result); **phone switches agent / session and the glasses follow immediately** (new protocol frame 29 `AGENT_CHANGED`);
-> **glasses home shows charging immediately** (event-driven battery); phone chat auto-scrolls to new messages and the
-> glasses no longer get yanked to chat; `run.failed` errors are no longer swallowed; switching model mid-run drops the
-> in-flight request; a stopped turn's step row now reads "Cancelled".
-> Current `versionName` / `versionCode`: glasses `0.5.10` / 13, phone `0.6.2` / 17 (the download table and checksums below are for the v0.6.0 release package; unreleased, no protocol change).
+> Highlights: **cross-host face library sync** (`face.py export/import/migrate` on the agent side converts between
+> `face.db` and the common wiki's `人脸库/<entry-name>/`; `person_id` is now the wiki entry name; phone sync is a full
+> replace with since=0); **a purple box on the chat preview around the recognised face**; **long-press a recognised
+> name chip to rename** (also enrolling that face under the new name); **automatic LAN address rediscovery** on the
+> phone (after switching Wi-Fi it scans the subnet for the agent's port and writes the new LAN base back).
+> Phone-only release (glasses stay at `0.5.10`, no protocol change, can be mixed with an old glasses app).
+> Current `versionName` / `versionCode`: glasses `0.5.10` / 13, phone `0.6.2` / 17.
 >
 > | Artifact | Platform | Size | SHA-256 | Download |
 > | --- | --- | --- | --- | --- |
-> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `aa1f26b39d1b3d9f8512084ff176a05f101cc76bfb1ce9b296509e53aa52f140` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.0/lingjindu-glasses-v0.6.0.apk) |
-> | Phone app | Android 11+ (arm64-v8a) | 95.9 MB | `1774ffe380627bb618e0d8d91ed15797c31ac90935b342e9de1c2a2b78cb4465` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.0/lingjindu-phone-v0.6.0.apk) |
+> | Glasses app | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `3136b070e8bea4cd6d6da8a23c1b134d36d4c0f2ce3f6bfd777b85f47b7b76a6` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.2/lingjindu-glasses-v0.6.2.apk) |
+> | Phone app | Android 11+ (arm64-v8a) | 96.0 MB | `2a024534770180cddf82c7951d09d1763aae4ac1808f5b270d63cd096e2bf619` | [download](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.2/lingjindu-phone-v0.6.2.apk) |
 >
 > Both APKs are signed with the **same key** (30-year validity) — download and install, no signing setup needed.
+> v0.6.0 is at [releases/tag/v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0),
 > v0.5.7 is still at [releases/tag/v0.5.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7),
 > v0.4.7 is still at [releases/tag/v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7),
 > v0.2.0 at [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0),

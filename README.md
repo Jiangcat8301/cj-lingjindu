@@ -4,7 +4,7 @@
 >
 > *Words cross the glasses, ten thousand miles to reach your own Hermes agent*
 
-[![Status](https://img.shields.io/badge/status-v0.6.0--alpha-blueviolet)]()
+[![Status](https://img.shields.io/badge/status-v0.6.2--alpha-blueviolet)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 [![Platform](https://img.shields.io/badge/platform-Android%2011%2B%20%7C%20Rokid%20Glasses-lightgrey)]()
 [![Runtime](https://img.shields.io/badge/runtime-Kotlin%20%2B%20Jetpack%20Compose-47848F)]()
@@ -20,20 +20,20 @@ Rokid Glasses 本身不联网，且重度依赖 Rokid 官方手机端 App，通�
 **灵津渡**把这条链路收成两台原生 App 加一条本地蓝牙通道：眼镜上单击镜腿说话，手机本地把语音转成文字、
 转手交给家里那台跑着 Hermes Agent 的电脑，回包再推回镜片上。全程不用 Rokid SDK、不用 AIUI、不依赖 GMS。
 
-> 🚀 **[v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0) 已发布** — 2026-12-18。详见 [CHANGELOG](./CHANGELOG.md)。
+> 🚀 **[v0.6.2](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.2) 已发布** — 2026-12-30。详见 [CHANGELOG](./CHANGELOG.md)。
 >
-> 本版要点：**审批 / 澄清卡片**（手机 chat 里插卡片：审批 4 按钮「单次 / 本会话 / 永久 / 拒绝」，澄清选项一行一个 + 自定义输入框；
-> 眼镜端只提示「请在手机上审批 / 澄清」并同步显示结果）；**手机切智能体 / 会话，眼镜立刻跟随**（新增协议帧 29 `AGENT_CHANGED`）；
-> **眼镜 home 插电即时显示充电中**（电量事件驱动）；手机 chat 新消息自动滚到底、眼镜不再被新消息拽到 chat 页；
-> `run.failed` 报错不再被静默吞掉；运行中切模型直接放弃在飞请求；被停掉的轮次过程行显示「已取消」。
-> 当前 `versionName` / `versionCode`：眼镜端 `0.5.10` / 13，手机端 `0.6.2` / 17（下方下载表与校验值是 v0.6.0 发布时的包；当前未发版，协议未变可混装）。
+> 本版要点：**人脸库跨主机同步**（agent 端 `face.py export/import/migrate` 让 `face.db` 与 common wiki 的 `人脸库/<词条名>/` 互转，`person_id` 改用 wiki 词条名，手机端同步改 since=0 全量覆盖）；
+> **识别到的人脸在 chat 预览图上画紫色框**、**长按已识别的姓名结果行可改人名**（同时把这张脸学到新名字名下）；
+> 手机**自动探测 / 回写内网地址**（换 Wi-Fi 后按网段扫端口找回内网 base）。本版只改手机端（眼镜端 `0.5.10` 未动，协议未变，可与旧眼镜端混装）。
+> 当前 `versionName` / `versionCode`：眼镜端 `0.5.10` / 13，手机端 `0.6.2` / 17。
 >
 > | 产物 | 平台 | 大小 | SHA-256 | 下载 |
 > | --- | --- | --- | --- | --- |
-> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `aa1f26b39d1b3d9f8512084ff176a05f101cc76bfb1ce9b296509e53aa52f140` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.0/lingjindu-glasses-v0.6.0.apk) |
-> | 手机端 App | Android 11+ (arm64-v8a) | 95.9 MB | `1774ffe380627bb618e0d8d91ed15797c31ac90935b342e9de1c2a2b78cb4465` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.0/lingjindu-phone-v0.6.0.apk) |
+> | 眼镜端 App | Rokid Glasses (Android 12 / API 31+) | 18.7 MB | `3136b070e8bea4cd6d6da8a23c1b134d36d4c0f2ce3f6bfd777b85f47b7b76a6` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.2/lingjindu-glasses-v0.6.2.apk) |
+> | 手机端 App | Android 11+ (arm64-v8a) | 96.0 MB | `2a024534770180cddf82c7951d09d1763aae4ac1808f5b270d63cd096e2bf619` | [下载](https://github.com/Jiangcat8301/cj-lingjindu/releases/download/v0.6.2/lingjindu-phone-v0.6.2.apk) |
 >
 > 两个 APK 用**同一把签名密钥**（有效期 30 年），下载后直接安装即可，无需申请或配置任何签名；
+> v0.6.0 在 [releases/tag/v0.6.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.6.0)、
 > v0.5.7 在 [releases/tag/v0.5.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.5.7)、
 > v0.4.7 在 [releases/tag/v0.4.7](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.4.7)、
 > v0.2.0 在 [releases/tag/v0.2.0](https://github.com/Jiangcat8301/cj-lingjindu/releases/tag/v0.2.0)、
